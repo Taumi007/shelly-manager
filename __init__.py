@@ -25,11 +25,12 @@ from .fallback import Fallback
 from .presets import Presets
 from .reset import Reset
 from .refs import Refs
+from .virtual import Virtual
 from .websocket import async_register_commands
 
 _LOGGER = logging.getLogger(__name__)
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
-PLATFORMS = [Platform.SENSOR]
+PLATFORMS = [Platform.SENSOR, Platform.SWITCH, Platform.CLIMATE, Platform.HUMIDIFIER]
 FRONTEND_DIR = Path(__file__).parent / "frontend"
 
 type ShellyManagerConfigEntry = ConfigEntry[Manager]
@@ -55,10 +56,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ShellyManagerConfigEntry
     manager.presets = Presets(manager)
     manager.reset = Reset(manager)
     manager.refs = Refs(hass)
+    manager.virtual = Virtual(manager)
     entry.runtime_data = manager
     await manager.async_start()
     manager.provision.async_start()
     manager.fallback.async_start()
+    manager.virtual.async_start()
     manager.provision.track_new()
     entry.async_on_unload(entry.add_update_listener(_options_updated))
     await _register_panel(hass)

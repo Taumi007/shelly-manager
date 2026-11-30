@@ -83,6 +83,7 @@ class Manager:
         self.presets = None  # presets.Presets
         self.reset = None  # reset.Reset
         self.refs = None  # refs.Refs
+        self.virtual = None  # virtual.Virtual
         self._unifi_probed: dict[str, float] = {}
         self._live_since: dict[str, tuple[int, float]] = {}  # mac → (Geräteobjekt der Shelly-Integration, seit wann)
 

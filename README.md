@@ -13,6 +13,11 @@ Custom Integration mit eigenem Panel (»Shellys«) zum lokalen Verwalten vieler 
 - **Zurücksetzen und entfernen**: Werksreset, HA-Eintrag, UniFi-Client und IP-Reservierung, optional Verlauf/Statistiken
 - **UniFi**: Client-Aliasse, feste IPs aus einem frei wählbaren Bereich, Aufräumen alter Reservierungen, Funkdiagnose
 - **Fallback-Modus** für Taster (i4 & Co.): schaltet Hue, andere Shellys oder den eigenen Ausgang direkt, wenn Home Assistant nicht erreichbar ist (WebSocket- und Herzschlag-Überwachung, Szenen per Klick-Geste)
+- **Virtuelle Geräte** (Tab »Virtuell«): mehrere Shellys zu einer Funktion verbinden, die als Script lokal auf einem Shelly läuft – auch ohne Home Assistant. Assistent mit Prüfung (Erreichbarkeit, Gerätepasswort, fremde Scripts, feste IP über UniFi), Webhook-Einrichtung am Sensor und HA-Entitäten. Typen:
+  - *Master/Slave-Steckdosen*: Leistung am Master schaltet weitere Ausgänge mit (Schwellen, Verzögerungen)
+  - *Lichtgruppe*: Leitkanal schaltet Mitglieder mit – ein/aus, nur aus oder nur ein, wahlweise nur vom Wandschalter
+  - *Thermostat* / *Hygrostat*: Sensor (H&T per Webhook oder MQTT, Add-on lokal, jeder HA-Sensor über HA) regelt einen Ausgang mit Hysterese, Mindestlaufzeit und Sicherheitsabschaltung; in HA als `climate` bzw. `humidifier`
+  - Erweiterbar: neuer Typ = Klasse in `vtypes.py` + Script in `vscripts/`
 - **Verweise umschreiben** nach geänderten Entity-IDs (YAML, Dashboards, Energie, Helfer) – ohne KI, mit Vorschau, Sicherung und Rückgängig; Suche nach verwaisten Verweisen
 
 ## Installation
@@ -27,6 +32,7 @@ Voraussetzung: die offizielle Shelly-Integration. Optional: UniFi-Network-Integr
 
 ```bash
 python3 tests/test_model.py
+python3 tests/test_vtypes.py   # inkl. Simulation der Shelly-Scripts (Node.js, falls installiert)
 ```
 
 ## Lizenz

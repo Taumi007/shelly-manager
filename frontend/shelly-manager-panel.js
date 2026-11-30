@@ -8,6 +8,7 @@ import { openWizardWhenReady, wizardDialog } from "./wizard.js";
 import { unifiDialog } from "./unifi.js";
 import { fallbackDialog } from "./fallback.js";
 import { presetsView } from "./presets.js";
+import { virtualView } from "./virtual.js";
 import { resetDialog } from "./reset.js";
 import { orphansDialog, refsManualDialog } from "./refs.js";
 import { addToHaDialog, modal, rebootDialog, renameItemDialog } from "./dialogs.js";
@@ -28,7 +29,7 @@ function migrateIconCols(saved) {
   const icons = (preset?.columns ?? DEFAULT_COLUMNS).filter((k) => k.startsWith("st_"));
   return [...icons, ...saved.columns.filter((k) => !k.startsWith("st_"))];
 }
-const TABS = [["devices", "Geräte"], ["problems", "Probleme"], ["presets", "Vorgaben"]];
+const TABS = [["devices", "Geräte"], ["problems", "Probleme"], ["virtual", "Virtuell"], ["presets", "Vorgaben"]];
 const SEARCH_FIELDS = ["name", "shelly_name", "ha_name", "area", "model", "model_id", "host", "mac", "fw", "ssid"];
 
 class ShellyManagerPanel extends HTMLElement {
@@ -450,6 +451,17 @@ class ShellyManagerPanel extends HTMLElement {
       return;
     }
     this._presetsEl = null;
+    if (this.tab === "virtual") {
+      this.toolbar.hidden = true;
+      if (this.newCard) this.newCard.hidden = true;
+      // Nur beim Wechsel auf den Tab neu laden – Live-Aktualisierungen der Tabelle sollen offene Eingaben nicht verwerfen
+      if (!this._virtualEl || this.main.firstChild !== this._virtualEl) {
+        this._virtualEl = virtualView(this);
+        this.main.replaceChildren(this._virtualEl);
+      }
+      return;
+    }
+    this._virtualEl = null;
     if (this.tab === "problems") {
       this.toolbar.hidden = true;
       if (this.newCard) this.newCard.hidden = true;

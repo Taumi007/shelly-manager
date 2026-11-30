@@ -836,6 +836,125 @@ async def ws_refs_undo(hass: HomeAssistant, connection, msg) -> None:
     connection.send_result(msg["id"], res)
 
 
+# ── Virtuelle Geräte ──────────────────────────────────────────────────────────
+VD = vol.Schema({vol.Optional("id"): vol.Any(None, str), vol.Required("type"): str, vol.Required("name"): str,
+                 vol.Optional("area_id"): vol.Any(None, str), vol.Optional("members", default={}): dict,
+                 vol.Optional("options", default={}): dict}, extra=vol.REMOVE_EXTRA)
+
+
+async def _vd_call(connection, msg, coro) -> None:
+    from .client import ShellyError
+    from .virtual import VirtualError
+    from .vtypes import PlanError
+    try:
+        connection.send_result(msg["id"], await coro)
+    except (VirtualError, PlanError, ShellyError) as err:
+        connection.send_error(msg["id"], "virtual", str(err))
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "shelly_manager/virtual/list"})
+@callback
+def ws_virtual_list(hass: HomeAssistant, connection, msg) -> None:
+    if (m := _manager(hass, connection, msg)) is None:
+        return
+    from .vtypes import catalog
+    connection.send_result(msg["id"], {"types": catalog(), "items": m.virtual.list()})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "shelly_manager/virtual/sources"})
+@callback
+def ws_virtual_sources(hass: HomeAssistant, connection, msg) -> None:
+    if (m := _manager(hass, connection, msg)) is None:
+        return
+    connection.send_result(msg["id"], m.virtual.sources())
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "shelly_manager/virtual/check", vol.Required("vd"): VD})
+@websocket_api.async_response
+async def ws_virtual_check(hass: HomeAssistant, connection, msg) -> None:
+    if (m := _manager(hass, connection, msg)) is None:
+        return
+    vd = {**msg["vd"], "id": msg["vd"].get("id") or "neu0"}
+    await _vd_call(connection, msg, m.virtual.check(vd))
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "shelly_manager/virtual/fix_ip", vol.Required("macs"): [str]})
+@websocket_api.async_response
+async def ws_virtual_fix_ip(hass: HomeAssistant, connection, msg) -> None:
+    if (m := _manager(hass, connection, msg)) is None:
+        return
+
+    async def run():
+        res = await m.virtual.fix_fixed_ip(msg["macs"])
+        m.emit({"kind": "changed"})
+        return {"results": res}
+    await _vd_call(connection, msg, run())
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "shelly_manager/virtual/save", vol.Required("vd"): VD,
+                                  vol.Optional("deploy", default=True): bool,
+                                  vol.Optional("disable_scripts", default=[]): [{vol.Required("mac"): str,
+                                                                                  vol.Required("script_id"): int}]})
+@websocket_api.async_response
+async def ws_virtual_save(hass: HomeAssistant, connection, msg) -> None:
+    if (m := _manager(hass, connection, msg)) is None:
+        return
+    await _vd_call(connection, msg, m.virtual.save(msg["vd"], msg["deploy"], msg["disable_scripts"]))
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "shelly_manager/virtual/deploy", vol.Required("vd_id"): str})
+@websocket_api.async_response
+async def ws_virtual_deploy(hass: HomeAssistant, connection, msg) -> None:
+    if (m := _manager(hass, connection, msg)) is None:
+        return
+    await _vd_call(connection, msg, m.virtual.deploy(msg["vd_id"]))
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "shelly_manager/virtual/sensor", vol.Required("vd_id"): str})
+@websocket_api.async_response
+async def ws_virtual_sensor(hass: HomeAssistant, connection, msg) -> None:
+    """Wartet bis zu 3 Minuten auf einen aufgeweckten Batteriesensor und richtet den Webhook ein."""
+    if (m := _manager(hass, connection, msg)) is None:
+        return
+    await _vd_call(connection, msg, m.virtual.setup_sensor(msg["vd_id"]))
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "shelly_manager/virtual/remove", vol.Required("vd_id"): str})
+@websocket_api.async_response
+async def ws_virtual_remove(hass: HomeAssistant, connection, msg) -> None:
+    if (m := _manager(hass, connection, msg)) is None:
+        return
+    await _vd_call(connection, msg, m.virtual.remove(msg["vd_id"]))
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "shelly_manager/virtual/state", vol.Required("vd_id"): str,
+                                  vol.Required("changes"): {vol.Optional("en"): bool, vol.Optional("md"): str,
+                                                            vol.Optional("sp"): vol.Coerce(float)}})
+@websocket_api.async_response
+async def ws_virtual_state(hass: HomeAssistant, connection, msg) -> None:
+    if (m := _manager(hass, connection, msg)) is None:
+        return
+    await _vd_call(connection, msg, m.virtual.set_state(msg["vd_id"], msg["changes"]))
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "shelly_manager/virtual/diag", vol.Required("vd_id"): str})
+@websocket_api.async_response
+async def ws_virtual_diag(hass: HomeAssistant, connection, msg) -> None:
+    if (m := _manager(hass, connection, msg)) is None:
+        return
+    await _vd_call(connection, msg, m.virtual.diag(msg["vd_id"]))
+
+
 @callback
 def async_register_commands(hass: HomeAssistant) -> None:
     for cmd in (ws_get, ws_device, ws_refresh, ws_scan, ws_subscribe, ws_names_preview, ws_names_apply, ws_input_set,
@@ -846,5 +965,7 @@ def async_register_commands(hass: HomeAssistant) -> None:
                 ws_fallback_get, ws_fallback_hue, ws_fallback_save, ws_fallback_remove, ws_fallback_test,
                 ws_ha_disable, ws_presets_get, ws_presets_save, ws_presets_apply, ws_fallback_always, ws_unifi_radio, ws_unifi_wlan, ws_diag_mdns,
                 ws_reset_preview, ws_reset_start, ws_reset_backup, ws_reset_backup_delete, ws_found_forget, ws_found_add, ws_names_everywhere, ws_provision_auto,
-                ws_refs_scan, ws_refs_count, ws_refs_apply, ws_refs_backups, ws_refs_undo, ws_refs_orphans):
+                ws_refs_scan, ws_refs_count, ws_refs_apply, ws_refs_backups, ws_refs_undo, ws_refs_orphans,
+                ws_virtual_list, ws_virtual_sources, ws_virtual_check, ws_virtual_fix_ip, ws_virtual_save,
+                ws_virtual_deploy, ws_virtual_sensor, ws_virtual_remove, ws_virtual_state, ws_virtual_diag):
         websocket_api.async_register_command(hass, cmd)
