@@ -1,5 +1,6 @@
 // Dialoge: Namen übernehmen (Vorschau → Anwenden) und Entity-IDs neu erzeugen
 import { refsDialog } from "./refs.js";
+import { openWizardWhenReady } from "./wizard.js";
 import { MDI, h, icon, spinner } from "./util.js";
 
 const USAGE_TYPES = { automation: "Automation", script: "Skript", scene: "Szene", group: "Gruppe" };
@@ -403,7 +404,7 @@ export function renameItemDialog(panel, row, item) {
   const input = h("input", { type: "text", value: name, oninput: (e) => { name = e.target.value; upd(); } });
   input.addEventListener("keydown", (e) => { if (e.key === "Enter") save(); });
   const dlg = modal(panel, {
-    title: isDevice ? `${row.name} umbenennen` : `${item.kind === "input" ? "Eingang" : "Kanal"} ${item.key} umbenennen`,
+    title: isDevice ? `${row.name} umbenennen` : `${item.kind === "phase" ? `Phase ${item.key.slice(-1).toUpperCase()}` : `${item.kind === "input" ? "Eingang" : "Kanal"} ${item.key}`} umbenennen`,
     body: h("div", { class: "form" },
       h("label", { class: "field" }, h("span", { class: "flabel" }, "Bereich"), sel),
       h("label", { class: "field" }, h("span", { class: "flabel" }, "Name (ohne Bereich)"), input),
@@ -462,6 +463,60 @@ export function rebootDialog(panel, macs, reason = null) {
       await panel.hass.callWS({ type: "shelly_manager/reboot", macs, op_id: opId });
     } catch (err) {
       off();
+      dlg.setBody(h("p", { class: "sev-error" }, String(err.message ?? err)));
+      dlg.setActions([{ label: "Schließen" }]);
+    }
+  }
+}
+
+// Einen Namen für Shelly, HA (Name ohne Bereich + Bereich), Integrationseintrag und UniFi übernehmen
+export function useEverywhere(panel, row, name) {
+  const dlg = modal(panel, { title: "Namen überall verwenden",
+    body: h("div", { class: "form" }, h("p", {}, h("b", {}, name)),
+      h("ul", { class: "small steps" }, h("li", {}, "Shelly: voller Name"), h("li", {}, "Home Assistant: Name ohne Bereich, Bereich wird gesetzt"),
+        h("li", {}, "Integrationseintrag: voller Name"), h("li", {}, "UniFi: Client-Alias (sofern die Namensstufen erledigt sind)"))),
+    actions: [{ label: "Abbrechen" }, { label: "Übernehmen", primary: true, onclick: async () => {
+      dlg.setBody(loading("Schreibe Namen …"));
+      dlg.setActions([]);
+      try {
+        const res = await panel.hass.callWS({ type: "shelly_manager/names/use_everywhere", mac: row.mac, name });
+        dlg.close();
+        panel.toast(`»${name}« übernommen: ${res.done.join(", ")}${res.note ? ` · ${res.note}` : ""}`, "ok");
+      } catch (err) {
+        dlg.setBody(h("p", { class: "sev-error" }, String(err.message ?? err)));
+        dlg.setActions([{ label: "Schließen" }]);
+      }
+    } }] });
+}
+
+// Gerät, das im Netz gefunden wurde (z. B. über die Shelly-App eingerichtet), in HA hinzufügen
+export function addToHaDialog(panel, row) {
+  const hasBackup = !!row.backup_name;
+  const cb = h("input", { type: "checkbox", checked: hasBackup });
+  const intro = h("div", { class: "form" },
+    h("p", {}, `${row.name} (${row.model ?? "Shelly"}, ${row.host}) wird über die Shelly-Integration in Home Assistant eingerichtet.`),
+    hasBackup ? h("label", { class: "row small" }, cb, h("span", {}, `Im Assistenten die Sicherung vorausfüllen (»${row.backup_name}«: Namen, Bereich, Kanal-Einstellungen)`)) : null,
+    h("p", { class: "small muted" }, "Danach öffnet sich der Einrichtungs-Assistent (Name, Bereich, Kanäle, Grundeinstellungen)."));
+  const dlg = modal(panel, { title: "In Home Assistant einrichten", body: intro,
+    actions: [{ label: "Abbrechen" }, { label: "Einrichten", primary: true, onclick: () => run() }] });
+  async function run(flowId = null, password = null) {
+    dlg.setBody(loading("Richte in Home Assistant ein …"));
+    dlg.setActions([]);
+    try {
+      const res = await panel.hass.callWS({ type: "shelly_manager/found/add_to_ha", mac: row.mac, restore: false,
+        ...(flowId ? { flow_id: flowId, password: password ?? "" } : {}) });
+      if (res.need_password) {
+        const pw = h("input", { type: "password", autocomplete: "off", placeholder: "Passwort des Geräts" });
+        dlg.setBody(h("div", { class: "form" }, h("p", {}, "Das Gerät ist mit einem Passwort geschützt."),
+          res.error ? h("p", { class: "sev-error small" }, res.error) : null, h("label", { class: "field" }, h("span", { class: "flabel" }, "Passwort"), pw)));
+        dlg.setActions([{ label: "Abbrechen" }, { label: "Weiter", primary: true, onclick: () => run(res.flow_id, pw.value) }]);
+        setTimeout(() => pw.focus(), 0);
+        return;
+      }
+      dlg.close();
+      panel.toast(`${res.title ?? row.name} ist in Home Assistant eingerichtet`, "ok");
+      openWizardWhenReady(panel, row.mac, { restore: cb.checked });
+    } catch (err) {
       dlg.setBody(h("p", { class: "sev-error" }, String(err.message ?? err)));
       dlg.setActions([{ label: "Schließen" }]);
     }

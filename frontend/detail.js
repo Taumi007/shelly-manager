@@ -2,7 +2,7 @@
 import { NAME_STATUS, haName, hintText, isInfoHint, livePower, shellyName } from "./columns.js";
 import { channelSettingsDialog } from "./batch.js";
 import { fixFor } from "./fixes.js";
-import { entityDialog, helperDialog, inputDisableDialog, inputNameDialog, namesDialog, renameItemDialog } from "./dialogs.js";
+import { entityDialog, helperDialog, inputDisableDialog, inputNameDialog, namesDialog, renameItemDialog, useEverywhere } from "./dialogs.js";
 import { MDI, SEVERITY, fireMoreInfo, fmtAgo, fmtDuration, fmtW, h, icon, navigate, num, spinner, svg } from "./util.js";
 
 
@@ -43,7 +43,9 @@ export class Detail {
         h("button", { class: "icon-btn", "aria-label": "Schließen", onclick: () => this.close() }, icon(MDI.close))),
       h("div", { class: "dbody" },
         h("div", {},
-          h("div", { class: "dtitle" }, r.name),
+          h("div", { class: "dtitle row" }, h("span", {}, r.name),
+            r.names?.device?.shelly != null ? h("button", { class: "icon-btn sm", title: "Umbenennen", "aria-label": "Umbenennen",
+              onclick: () => renameItemDialog(this.p, r, r.names.device) }, icon(MDI.pencil, 16)) : null),
           h("div", { class: "muted small" }, [r.model, r.host, r.mac].filter(Boolean).join(" · ")),
           busy ? h("div", { class: "row small", style: { marginTop: "6px" } }, spinner(14), "wird abgefragt …") : null),
         this.links(r),
@@ -111,8 +113,21 @@ export class Detail {
   nameActions(r, it) {
     const p = this.p;
     const one = (direction, title) => namesDialog(p, [{ mac: r.mac, direction, keys: [it.key] }], title);
-    const items = [h("div", { class: "menu-title" }, it.key === "device" ? "Gerätename" : `${it.kind === "input" ? "Eingang" : "Kanal"} ${it.key}`)];
+    const items = [h("div", { class: "menu-title" }, it.key === "device" ? "Gerätename" : `${it.kind === "phase" ? `Phase ${it.key.slice(-1).toUpperCase()}` : `${it.kind === "input" ? "Eingang" : "Kanal"} ${it.key}`}`)];
     if (it.shelly !== null && !it.hints.includes("single_channel_named")) items.push(p.item("Umbenennen …", MDI.pencil ?? MDI.tag, () => renameItemDialog(p, r, it)));
+    if (it.key === "device") {
+      // Jede bekannte Namensquelle kann zur Vorlage für alle anderen werden
+      const seen = new Set();
+      const cands = [["Sicherung", r.backup_name], ["Integration (HA-Eintrag)", r.entry_title], ["Shelly", it.shelly],
+        ["Home Assistant", it.ha_full], ["UniFi", r.unifi?.found ? r.unifi.name : null]]
+        .map(([src, n]) => [src, (n ?? "").trim()]).filter(([, n]) => n && !/^(shelly[a-z0-9]*-)?[0-9a-f]{12}$/i.test(n) && !seen.has(n) && seen.add(n));
+      const differs = cands.length > 1;
+      if (differs || r.backup_name) {
+        items.push(h("div", { class: "sep" }), h("div", { class: "menu-title" }, "Diesen Namen für alles verwenden"));
+        for (const [src, n] of cands) items.push(p.item(`»${n}«`, MDI.check ?? MDI.ok, () => useEverywhere(p, r, n), { sub: `aus ${src} → Shelly, HA, Integration, UniFi` }));
+        items.push(h("div", { class: "sep" }));
+      }
+    }
     if (it.unnamed) {
       items.push(p.item("Namen setzen …", MDI.tag, () => inputNameDialog(p, r, it)), p.item("Eingang deaktivieren …", MDI.close, () => inputDisableDialog(p, r, it)));
       return items;
@@ -142,11 +157,12 @@ export class Detail {
       const want = (it.shelly ?? "").trim();
       const head = h("div", { class: "nhead" },
         h("span", { class: s.cls, title: s.label }, icon(s.icon, 16)),
-        h("span", { class: "grow nkey" }, isDev ? "Gerät" : `${it.kind === "input" ? "Eingang" : "Kanal"} ${it.key}`,
+        h("span", { class: "grow nkey" }, isDev ? "Gerät" : `${it.kind === "phase" ? `Phase ${it.key.slice(-1).toUpperCase()}` : `${it.kind === "input" ? "Eingang" : "Kanal"} ${it.key}`}`,
           it.coupled ? h("span", { class: "muted small" }, ` · gekoppelt an ${it.coupled}${it.in_mode ? ` (${it.in_mode})` : ""}`) : null),
         h("button", { class: "icon-btn sm", "aria-label": "Aktionen", onclick: (e) => this.p.openMenu(e, this.nameActions(r, it)) }, icon(MDI.dots, 16)));
       return h("div", { class: "nblock" }, head,
-        line("Shelly", shellyName(it.shelly, { item: it, isDevice: isDev })),
+        it.kind === "phase" ? line("Soll", h("span", { class: "muted", title: "Phasen haben im Shelly keinen eigenen Namen" }, it.shelly ?? "–"))
+          : line("Shelly", shellyName(it.shelly, { item: it, isDevice: isDev })),
         line("HA", haName(it.ha_area, it.ha_name, { item: it, isDevice: isDev })),
         isDev && r.entry_title ? line("Integration", h("span", { class: "nmwrap" }, r.entry_title,
           want && r.entry_title !== want ? h("span", { class: "warnmark sev-info", title: "Titel weicht vom Gerätenamen ab" }, icon(MDI.info, 14)) : null)) : null,

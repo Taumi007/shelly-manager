@@ -241,6 +241,38 @@ def test_single_module_suggestion():
     assert ri and ri[0]["suggest"] == "Garage Tor Antrieb Aktivierung", ri
 
 
+def em3(phase_users, phase_areas):
+    channels = {f"em:0-{p}": {"device_id": f"p{p}", "name": f"Gang Keller Zuleitung Phase {p.upper()}",
+                              "name_by_user": phase_users[i], "area_id": phase_areas[i]} for i, p in enumerate("abc")}
+    return {
+        "mac": "A1B2C3D4E5F6", "host": "192.168.1.12", "gen": 3, "sources": ["ha"],
+        "ha": {"device_id": "d3", "entry_id": "e3", "entry_state": "loaded", "name": "Gang Keller Zuleitung",
+               "name_by_user": "Zuleitung", "area_id": "a5", "channels": channels, "entities": {}, "available": True},
+        "shelly": {"info": {}, "config": {"sys": {"device": {"name": "Gang Keller Zuleitung"}}, "em:0": {"name": None}},
+                   "status": {"sys": {"time": "12:00"}, "em:0": {"a_act_power": 1.0, "b_act_power": 2.0, "c_act_power": 3.0}}},
+    }
+
+
+def test_three_phase_sub_devices():
+    ids = {v: k for k, v in AREAS.items()}
+    # Phasen ohne eigenen Namen und Bereich: alle drei werden erkannt und angeglichen
+    row = model.build_rows([em3([None, None, None], [None, None, None])], AREAS)[0]
+    phases = [c for c in row["names"]["channels"] if c.get("kind") == "phase"]
+    assert [c["key"] for c in phases] == ["em:0-a", "em:0-b", "em:0-c"]
+    assert all("no_area" in c["hints"] for c in phases)
+    ops, _ = model.name_ops(row, "to_ha", None, ids)
+    ph = {o["key"]: o for o in ops if o["key"].startswith("em:")}
+    assert ph["em:0-b"]["new"] == {"name": "Zuleitung Phase B", "area": "Gang Keller"}
+    assert ph["em:0-c"]["device_id"] == "pc" and ph["em:0-c"]["area_id"] == "a5"
+    # to_shelly schreibt bei Phasen nur HA (im Shelly gibt es keinen Phasennamen)
+    ops2, _ = model.name_ops(row, "to_shelly", None, ids)
+    assert all(o["target"] == "ha" for o in ops2 if o["key"].startswith("em:"))
+    # Bereits richtig: nichts zu tun, keine Hinweise
+    ok = model.build_rows([em3(["Zuleitung Phase A", "Zuleitung Phase B", "Zuleitung Phase C"], ["a5"] * 3)], AREAS)[0]
+    assert all(not c["hints"] and c["status"] == "ok" for c in ok["names"]["channels"] if c.get("kind") == "phase")
+    assert not [o for o in model.name_ops(ok, "to_ha", None, ids)[0] if o["key"].startswith("em:")]
+
+
 def test_stale_reservation():
     s = model.is_stale_reservation
     assert s("192.168.1.20", "10.0.31.5", None)            # anderes /16 als heute → alt

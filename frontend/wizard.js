@@ -11,7 +11,8 @@ const strip = (name, area) => {
 };
 const full = (area, name) => [area, name].filter(Boolean).join(" ").trim();
 
-export async function wizardDialog(panel, mac) {
+// opts.restore: Sicherung (falls vorhanden) gleich übernehmen – z. B. nach »In HA einrichten«
+export async function wizardDialog(panel, mac, opts = {}) {
   const r = panel.byMac.get(mac);
   if (!r) return;
   const dlg = modal(panel, { title: `Einrichten: ${r.name}`, body: loading("Lade …"), wide: true });
@@ -184,6 +185,9 @@ export async function wizardDialog(panel, mac) {
           await panel.hass.callWS({ type: "shelly_manager/names/set", mac, key: c.key, name: "" });
         }
       }
+      // Phasen eines Dreiphasen-Zählers: Name »<Gerät> Phase X« und Bereich in HA nachziehen
+      const phases = (r.names.channels ?? []).filter((c) => c.kind === "phase").map((c) => c.key);
+      if (phases.length) await panel.hass.callWS({ type: "shelly_manager/names/apply", items: [{ mac, direction: "to_ha", keys: phases }] });
       const changes = [];
       for (const c of st.channels) {
         if (c.initial_state !== c.orig.initial_state) changes.push({ id: "initial_state", value: c.initial_state, channel: c.idx });
@@ -212,5 +216,19 @@ export async function wizardDialog(panel, mac) {
     }
   }
 
-  render();
+  if (opts.restore && backup) restore();
+  else render();
+}
+
+// Nach dem Hinzufügen in HA: warten, bis das Gerät mit Konfiguration in der Liste steht, dann den Assistenten öffnen
+export async function openWizardWhenReady(panel, mac, opts = {}) {
+  panel.toast("Warte auf das Gerät in Home Assistant …");
+  for (let i = 0; i < 30; i++) {
+    const r = panel.byMac.get(mac);
+    if (r?.in_ha && r.has_config) return wizardDialog(panel, mac, opts);
+    if (i === 3 || i === 12) await panel.hass.callWS({ type: "shelly_manager/refresh", mode: "full", macs: [mac] }).catch(() => {});
+    await new Promise((res) => setTimeout(res, 2000));
+    await panel.load();
+  }
+  panel.toast("Das Gerät ist noch nicht bereit – den Assistenten später unter »Neu eingerichtet« starten.", "error");
 }

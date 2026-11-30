@@ -36,7 +36,8 @@ from .naming import check as check_rules
 _LOGGER = logging.getLogger(__name__)
 
 # Sub-Gerät: Identifier »<MAC>-switch:1« (Phasen: »<MAC>-em:0-a«)
-SUB_RE = re.compile(r"-([a-z0-9_]+:\d+)(?:-[a-z0-9_]+)?$")
+# Sub-Gerät »<MAC>-switch:1«; Phasen eines Dreiphasen-Zählers behalten ihren Buchstaben (»em:0-a«)
+SUB_RE = re.compile(r"-(em:\d+-[abc]|[a-z0-9_]+:\d+)(?:-[a-z0-9_]+)?$")
 # Entity: unique_id »<MAC>-switch:0« oder »<MAC>-switch:0-power«
 ENT_RE = re.compile(r"-([a-z0-9_]+:\d+)(?:-(.+))?$")
 OUTPUT_DOMAINS = ("switch", "light", "cover", "valve", "fan")
@@ -175,6 +176,8 @@ class Manager:
     def _with_history(self, dev: dict) -> dict:
         dev["history"] = monitor.summary(self.history, dev["mac"], time.time())
         dev["unifi"] = self.unifi.lookup(dev["mac"])
+        bk = (self.data.get("reset_backups") or {}).get(dev["mac"]) or {}
+        dev["backup_name"] = (((bk.get("config") or {}).get("sys") or {}).get("device") or {}).get("name") or (bk.get("ha") or {}).get("entry_title")
         fb = (self.data.get("fallback") or {}).get(dev["mac"]) or {}
         dev["fallback"] = {"enabled": bool(fb.get("enabled") and fb.get("script_id") is not None), "always": bool(fb.get("always")),
                            "bindings": len(fb.get("bindings") or []), "error": fb.get("error")}
@@ -306,6 +309,10 @@ class Manager:
             if not m:
                 continue
             key, attr = m.group(1), m.group(2) or ""
+            # Phasenwerte (»em:0-a_act_power«) gehören zur Phase »em:0-a«, nicht zur Summe
+            pm = re.match(r"^([abc])_", attr) if key.startswith(("em:", "emdata:")) else None
+            if pm:
+                key = f"em:{key.split(':')[1]}-{pm.group(1)}"
             slot = entities.setdefault(key, {})
             if key.startswith("input:") and ent.domain in ("event", "binary_sensor"):
                 # Eingänge (z. B. i4): kein Sub-Gerät, Name und Bereich hängen an der Entity
@@ -566,8 +573,10 @@ class Manager:
         areas = self.areas()
         self._set_busy(mac, "running")
         try:
-            method, params = shelly_name_call(key, name)
-            await client.rpc(self.session, dev["host"], method, params, port=dev.get("port"), password=self.password_for(mac))
+            phase = re.match(r"^em:\d+-[abc]$", key)
+            if not phase:  # Phasen haben im Shelly keinen eigenen Namen – nur HA
+                method, params = shelly_name_call(key, name)
+                await client.rpc(self.session, dev["host"], method, params, port=dev.get("port"), password=self.password_for(mac))
             name = " ".join(name.split())
             if key == "device":
                 self.retitle(mac, name)

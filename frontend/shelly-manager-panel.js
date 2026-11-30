@@ -4,17 +4,17 @@ import { Detail } from "./detail.js";
 import { batchDialog, jobsDialog } from "./batch.js";
 import { firmwareDialog } from "./firmware.js";
 import { fixFor } from "./fixes.js";
-import { wizardDialog } from "./wizard.js";
+import { openWizardWhenReady, wizardDialog } from "./wizard.js";
 import { unifiDialog } from "./unifi.js";
 import { fallbackDialog } from "./fallback.js";
 import { presetsView } from "./presets.js";
 import { resetDialog } from "./reset.js";
 import { orphansDialog, refsManualDialog } from "./refs.js";
-import { modal, rebootDialog, renameItemDialog } from "./dialogs.js";
+import { addToHaDialog, modal, rebootDialog, renameItemDialog } from "./dialogs.js";
 import { entityDialog, namesDialog } from "./dialogs.js";
 import { STYLE } from "./style.js";
 import { Table } from "./table.js";
-import { MDI, SEVERITY, debounce, h, icon, navigate, spinner, storage, store } from "./util.js";
+import { MDI, SEVERITY, debounce, needsSetup, h, icon, navigate, spinner, storage, store } from "./util.js";
 
 const VIEW_KEY = "shelly_manager.view";
 
@@ -177,6 +177,12 @@ class ShellyManagerPanel extends HTMLElement {
     } else if (ev.kind === "provision") {
       const c = (this.ble ?? []).find((x) => x.flow_id === ev.flow_id);
       if (c) Object.assign(c, { state: ev.state, error: ev.error });
+      // Hier gestartete Einrichtung: danach direkt den Einrichtungs-Assistenten öffnen
+      const mac = this.wizardAfter?.get(ev.flow_id);
+      if (mac && (ev.state === "done" || ev.state === "failed")) {
+        this.wizardAfter.delete(ev.flow_id);
+        if (ev.state === "done") openWizardWhenReady(this, mac);
+      }
       if (ev.state === "done" || ev.state === "failed") this.reload();
       this.renderNewCard();
     } else if (ev.kind === "job") {
@@ -327,6 +333,9 @@ class ShellyManagerPanel extends HTMLElement {
       const names = (r) => [r.name, r.shelly_name, r.ha_name].filter(Boolean).join(" | ").toLowerCase();
       const score = (r) => (names(r).includes(phrase) ? 0 : q.every((t) => names(r).includes(t)) ? 1 : 2);
       rows = rows.map((r, i) => [score(r), i, r]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]);
+    } else {
+      // Was noch eingerichtet werden muss, steht immer ganz oben (Reihenfolge darin bleibt erhalten)
+      rows = [...rows.filter(needsSetup), ...rows.filter((r) => !needsSetup(r))];
     }
     return rows;
   }
@@ -490,7 +499,10 @@ class ShellyManagerPanel extends HTMLElement {
       done: "fertig", failed: "fehlgeschlagen" };
     const ble = this.ble ?? [];
     const fresh = Object.entries(this.newDevices ?? {}).map(([mac, info]) => ({ mac, info, r: this.byMac.get(mac) })).filter((x) => x.r);
-    this.newCard.hidden = !ble.length && !fresh.length;
+    const freshMacs = new Set(fresh.map((x) => x.mac));
+    // Im Netz gefunden, aber nicht in HA – oder nur mit Standardnamen (MAC)
+    const todo = this.rows.filter((r) => needsSetup(r) && !freshMacs.has(r.mac) && !ble.some((c) => c.mac === r.mac));
+    this.newCard.hidden = !ble.length && !fresh.length && !todo.length;
     if (this.newCard.hidden) return;
     this.newCard.replaceChildren(...[
       ble.length ? h("div", { class: "newsec" }, h("div", { class: "newhead" }, icon(MDI.radar, 16), `Über Bluetooth gefunden (${ble.length})`),
@@ -508,6 +520,14 @@ class ShellyManagerPanel extends HTMLElement {
             icon(MDI.restore, 14), h("span", { class: "grow" }, `Sicherung vom ${new Date(c.backup.ts * 1000).toLocaleString()} vorhanden (»${c.backup.name ?? "ohne Namen"}«)`),
             h("button", { class: "btn primary", style: { height: "26px" }, onclick: () => this.restoreProvision(c) }, "Einrichten + Sicherung einspielen"),
             h("button", { class: "btn", style: { height: "26px" }, onclick: () => this.deleteBackup(c) }, "Sicherung löschen")) : null))) : null,
+      todo.length ? h("div", { class: "newsec" }, h("div", { class: "newhead" }, icon(MDI.alert, 16), `Noch nicht fertig eingerichtet (${todo.length})`),
+        todo.map((r) => h("div", { class: "newitem" },
+          h("span", { class: "grow", style: { cursor: "pointer" }, onclick: () => this.openDetail(r.mac) }, r.name,
+            h("span", { class: "muted small" }, ` · ${[r.model, r.host].filter(Boolean).join(" · ")}`),
+            h("span", { class: "small muted" }, !r.in_ha ? " · nicht in Home Assistant" : " · nur Standardname")),
+          !r.in_ha && r.host ? h("button", { class: "btn primary", style: { height: "28px" }, onclick: () => addToHaDialog(this, r) }, icon(MDI.ha, 14), "In HA einrichten …")
+            : r.in_ha ? h("button", { class: "btn primary", style: { height: "28px" }, onclick: () => wizardDialog(this, r.mac) }, "Einrichten …") : null,
+          !r.in_ha ? h("button", { class: "icon-btn", title: "Aus der Liste entfernen", "aria-label": "Entfernen", onclick: () => this.forgetFound(r.mac, r.name) }, icon(MDI.close, 16)) : null))) : null,
       fresh.length ? h("div", { class: "newsec" }, h("div", { class: "newhead" }, icon(MDI.tag, 16), `Neu eingerichtet – noch nicht fertig konfiguriert (${fresh.length})`),
         fresh.map(({ mac, r }) => h("div", { class: "newitem" },
           h("span", { class: "grow" }, r.name, h("span", { class: "muted small" }, ` · ${r.model ?? ""}${r.host ? ` · ${r.host}` : ""}`)),
@@ -520,6 +540,7 @@ class ShellyManagerPanel extends HTMLElement {
     try {
       await this.hass.callWS({ type: "shelly_manager/provision/start", flow_id: c.flow_id, restore: true });
       c.state = "connecting";
+      (this.wizardAfter ??= new Map()).set(c.flow_id, c.mac);
       this.renderNewCard();
     } catch (err) {
       this.toast(err.message ?? String(err), "error");
@@ -571,6 +592,7 @@ class ShellyManagerPanel extends HTMLElement {
         await this.hass.callWS({ type: "shelly_manager/provision/start", flow_id: c.flow_id,
           ...(ssid.value.trim() ? { ssid: ssid.value.trim() } : {}), ...(pw.value ? { password: pw.value } : {}) });
         c.state = "connecting";
+        (this.wizardAfter ??= new Map()).set(c.flow_id, c.mac);
         this.renderNewCard();
         dlg.close();
       } catch (err) {
@@ -704,6 +726,8 @@ class ShellyManagerPanel extends HTMLElement {
         { sub: r.fallback?.enabled ? `aktiv · ${r.fallback.bindings} Belegung(en)` : "Tasten steuern ohne HA" }) : null,
       h("div", { class: "sep" }),
       r.host ? this.item("Neu starten …", MDI.refresh, () => this.confirmReboot([r.mac])) : null,
+      !r.in_ha && r.host && r.gen !== 1 ? this.item("In Home Assistant einrichten …", MDI.ha, () => addToHaDialog(this, r),
+        { sub: r.backup_name ? `mit Sicherung »${r.backup_name}«` : "über die Shelly-Integration" }) : null,
       !r.in_ha ? this.item("Aus der Liste entfernen …", MDI.close, () => this.forgetFound(r.mac, r.name), { sub: "Fund verwerfen oder dauerhaft ignorieren" }) : null,
       this.item("Zurücksetzen und entfernen …", MDI.restore, () => resetDialog(this, r.mac),
         { sub: "Werksreset, aus HA und UniFi entfernen" }),

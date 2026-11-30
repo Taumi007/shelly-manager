@@ -37,6 +37,8 @@ SUB_DEVICE_COMPONENTS = ("switch", "cover", "light", "rgb", "rgbw", "cct", "em1"
 OUTPUT_COMPONENTS = ("switch", "light", "rgb", "rgbw", "cct")
 METER_COMPONENTS = ("pm1", "em1", "em")
 KEY_RE = re.compile(r"^([a-z0-9_]+):(\d+)$")
+# Phasen eines Dreiphasen-Zählers (Pro 3EM, 3EM-63): Sub-Geräte »em:0-a/b/c«
+PHASE_RE = re.compile(r"^(em):(\d+)-([abc])$")
 # Standardnamen: ganzer Name generisch (»Kanal 2«) oder HAs englische Vorgabe am Ende (»… Output 1«)
 GENERIC_RE = re.compile(
     r"^(output|ausgang|kanal|channel|switch|schalter|relay|relais|light|licht|cover|rgbw?|cct|energy meter|input|eingang)\s*\d*$"
@@ -210,6 +212,37 @@ def _standalone_input(config: dict, key: str, outs: list[str]) -> bool:
     return False
 
 
+def phase_keys(config: dict | None, status: dict | None, ha: dict | None) -> list[str]:
+    """Phasen-Sub-Geräte: aus HA (»em:0-a«) und aus dem Status (em:N mit a_act_power)."""
+    keys = {k for k in ((ha or {}).get("channels") or {}) if PHASE_RE.match(k)}
+    for key in component_keys(status, "em"):
+        if "a_act_power" in ((status or {}).get(key) or {}):
+            keys.update(f"{key}-{p}" for p in "abc")
+    return sorted(keys)
+
+
+def _phase_items(dev: dict, config, status, ha, device: dict, areas_by_id: dict, root_area, areas) -> list[dict]:
+    """Phasen haben im Shelly keinen eigenen Namen: Soll in HA ist »<Gerätename> Phase X« im Bereich des Geräts."""
+    out = []
+    dev_area = (device.get("to_ha") or {}).get("area") or root_area
+    dev_name = (device.get("to_ha") or {}).get("name") or strip_area(device.get("ha_name"), root_area)
+    for key in phase_keys(config, status, ha):
+        ha_ch = ((ha or {}).get("channels") or {}).get(key)
+        if ha_ch is None:
+            continue  # in HA (noch) kein Sub-Gerät
+        phase = key.rsplit("-", 1)[1].upper()
+        want = f"{dev_name} Phase {phase}".strip() if dev_name else None
+        own_area = areas_by_id.get(ha_ch.get("area_id") or "")
+        item = _item(key, key, compose(dev_area, want) if want else None, ha_ch, own_area, areas)
+        item.update({"kind": "phase", "derived": True,
+                     "to_ha": {"area": own_area or dev_area, "name": want} if want else None,
+                     "to_shelly": item.get("shelly")})
+        if own_area is None:
+            item["hints"] = sorted(set(item["hints"]) | {"no_area"})
+        out.append(item)
+    return out
+
+
 def analyze_names(dev: dict, areas_by_id: dict[str, str]) -> dict:
     """Shelly- und HA-Namen von Gerät und Kanälen gegenüberstellen."""
     areas = sorted(set(areas_by_id.values()), key=len, reverse=True)
@@ -283,6 +316,7 @@ def analyze_names(dev: dict, areas_by_id: dict[str, str]) -> dict:
         if len(same) > 1:
             for it in same:
                 it["hints"].append("duplicate_channel")
+    channels.extend(_phase_items(dev, config, status, ha, device, areas_by_id, root_area, areas))
     for it in [device, *channels]:
         issues.extend(it["hints"])
     items = [device, *channels]
@@ -658,6 +692,7 @@ def build_row(dev: dict, areas_by_id: dict[str, str]) -> dict:
         "outages_24h": (dev.get("history") or {}).get("outages_24h"),
         "offline_since": (dev.get("history") or {}).get("offline_since"),
         "unifi": dev.get("unifi"),
+        "backup_name": dev.get("backup_name"),
         "fallback": dev.get("fallback"),
         "wifi_status": _get(status, "wifi", "status"),
         "eco": _get(config, "sys", "device", "eco_mode"),
@@ -754,6 +789,21 @@ def name_ops(row: dict, direction: str, keys: Iterable[str] | None, area_ids: di
             continue
         if it.get("unnamed"):
             skipped.append({**base, "reason": "Eingang ohne Namen – in der Detailansicht benennen oder deaktivieren"})
+            continue
+        if it.get("kind") == "phase":
+            # Phase: im Shelly nicht benennbar – in beiden Richtungen nur HA (Name ohne Bereich + Bereich)
+            to = it.get("to_ha") or {}
+            name, area = to.get("name") or "", to.get("area")
+            area_id = area_ids.get(area) if area else None
+            if not name or not it.get("ha_device_id"):
+                continue
+            if area and area_id is None:
+                skipped.append({**base, "reason": f"Bereich »{area}« nicht gefunden"})
+                continue
+            if name != (it["ha_name_by_user"] or "") or area != it["ha_area"]:
+                ops.append({**base, **_ha_target(it, row, area, area_ids), "label": f"Phase {it['key'].rsplit('-', 1)[1].upper()}",
+                            "old": {"name": it["ha_name_by_user"] or it["ha_name"], "area": it["ha_area"]},
+                            "new": {"name": name, "area": area}, "name_by_user": name})
             continue
         if direction == "to_shelly":
             single = "single_channel_named" in it["hints"]

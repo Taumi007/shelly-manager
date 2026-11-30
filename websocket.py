@@ -320,6 +320,41 @@ def ws_fw_cancel(hass: HomeAssistant, connection, msg) -> None:
 
 
 @websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "shelly_manager/names/use_everywhere", vol.Required("mac"): str,
+                                  vol.Required("name"): str})
+@websocket_api.async_response
+async def ws_names_everywhere(hass: HomeAssistant, connection, msg) -> None:
+    """Einen Gerätenamen (voller Name mit Bereich) für Shelly, HA, Integrationseintrag und UniFi übernehmen."""
+    if (m := _manager(hass, connection, msg)) is None:
+        return
+    from .client import ShellyError
+    from .model import split_area
+
+    name = " ".join(msg["name"].split())
+    areas = m.areas()
+    area_name, _rest = split_area(name, list(areas.values()))
+    area_id = next((k for k, v in areas.items() if v == area_name), None)
+    done = []
+    try:
+        await m.set_name(msg["mac"], "device", name, area_id)
+        done.append("Shelly, Home Assistant und Integrationseintrag")
+    except (ShellyError, ValueError) as err:
+        connection.send_error(msg["id"], "failed", str(err))
+        return
+    note = None
+    if m.unifi.status()["available"]:
+        ops, skipped = m.unifi.plan(_unifi_rows(m, [msg["mac"]]), ["names"], m.fixed_range)
+        if ops:
+            res = await m.unifi.apply(ops)
+            if all(r.get("ok") for r in res):
+                done.append("UniFi")
+        elif skipped:
+            note = f"UniFi: {skipped[0].get('reason')}"
+    m.emit({"kind": "changed"})
+    connection.send_result(msg["id"], {"done": done, "note": note, "area": area_name})
+
+
+@websocket_api.require_admin
 @websocket_api.websocket_command({vol.Required("type"): "shelly_manager/names/set", vol.Required("mac"): str,
                                   vol.Required("key"): str, vol.Required("name"): str,
                                   vol.Optional("area_id"): vol.Any(str, None)})
@@ -677,6 +712,22 @@ def ws_reset_start(hass: HomeAssistant, connection, msg) -> None:
 
 
 @websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "shelly_manager/found/add_to_ha", vol.Required("mac"): str,
+                                  vol.Optional("restore", default=True): bool, vol.Optional("flow_id"): str,
+                                  vol.Optional("password"): str})
+@websocket_api.async_response
+async def ws_found_add(hass: HomeAssistant, connection, msg) -> None:
+    if (m := _manager(hass, connection, msg)) is None:
+        return
+    try:
+        res = await m.reset.add_to_ha(msg["mac"], msg["restore"], msg.get("flow_id"), msg.get("password"))
+    except Exception as err:  # noqa: BLE001
+        connection.send_error(msg["id"], "add_failed", str(err))
+        return
+    connection.send_result(msg["id"], res)
+
+
+@websocket_api.require_admin
 @websocket_api.websocket_command({vol.Required("type"): "shelly_manager/found/forget", vol.Required("mac"): str,
                                   vol.Optional("permanent", default=False): bool})
 @websocket_api.async_response
@@ -794,6 +845,6 @@ def async_register_commands(hass: HomeAssistant) -> None:
                 ws_provision_start, ws_new_dismiss, ws_profile, ws_unifi_preview, ws_unifi_apply, ws_retitle,
                 ws_fallback_get, ws_fallback_hue, ws_fallback_save, ws_fallback_remove, ws_fallback_test,
                 ws_ha_disable, ws_presets_get, ws_presets_save, ws_presets_apply, ws_fallback_always, ws_unifi_radio, ws_unifi_wlan, ws_diag_mdns,
-                ws_reset_preview, ws_reset_start, ws_reset_backup, ws_reset_backup_delete, ws_found_forget, ws_provision_auto,
+                ws_reset_preview, ws_reset_start, ws_reset_backup, ws_reset_backup_delete, ws_found_forget, ws_found_add, ws_names_everywhere, ws_provision_auto,
                 ws_refs_scan, ws_refs_count, ws_refs_apply, ws_refs_backups, ws_refs_undo, ws_refs_orphans):
         websocket_api.async_register_command(hass, cmd)

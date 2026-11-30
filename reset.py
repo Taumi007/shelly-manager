@@ -220,6 +220,48 @@ class Reset:
         self.m._save()
         return None
 
+    # ── Fund im Netz in HA einrichten ─────────────────────────────────────────
+    async def add_to_ha(self, mac: str, restore: bool, flow_id: str | None = None, password: str | None = None) -> dict:
+        """Gerät im Netz (z. B. per Shelly-App eingerichtet) über den Config-Flow der Shelly-Integration hinzufügen.
+
+        Braucht das Gerät ein Passwort, kommt {"need_password": True, "flow_id": …} zurück; der Nutzer gibt es ein
+        und der Aufruf wird mit flow_id + password wiederholt. restore: danach die Sicherung einspielen.
+        """
+        flow_mgr = self.hass.config_entries.flow
+        if flow_id is None:
+            dev = self.m.collect_one(mac) or {}
+            if not dev.get("host"):
+                raise ValueError("Keine IP-Adresse bekannt – erst »Infos vom Gerät abfragen«")
+            if self._entry(mac) is not None:
+                raise ValueError("Gerät ist bereits in Home Assistant eingerichtet")
+            res = await flow_mgr.async_init(SHELLY, context={"source": "user"})
+            res = await flow_mgr.async_configure(res["flow_id"], {"host": dev["host"], "port": dev.get("port") or 80})
+        else:
+            res = await flow_mgr.async_configure(flow_id, {"password": password or ""})
+        rtype, step = res.get("type"), res.get("step_id")
+        if rtype == "form" and step == "credentials":
+            return {"need_password": True, "flow_id": res["flow_id"],
+                    "error": "Passwort falsch" if (res.get("errors") or {}) else None}
+        if rtype == "form":
+            flow_mgr.async_abort(res["flow_id"])
+            raise ValueError(f"Einrichtung verlangt einen unerwarteten Schritt ({step}: {res.get('errors')})")
+        if rtype == "abort":
+            raise ValueError({"already_configured": "Gerät ist bereits in Home Assistant eingerichtet"}.get(
+                res.get("reason"), f"Abgebrochen: {res.get('reason')}"))
+        if rtype != "create_entry":
+            raise ValueError(f"Unerwartetes Ergebnis: {rtype}")
+        if self.m.provision:
+            self.m.provision.release(mac)
+            self.m.provision.mark_new(mac, via="network")
+        self.m.data.get("discovered", {}).pop(mac, None)
+        self.m._save()
+        restored = None
+        if restore and self.backup(mac):
+            self.m._spawn(self.restore(mac))
+            restored = "läuft"
+        self.m.emit({"kind": "changed"})
+        return {"created": True, "title": res.get("title"), "restore": restored}
+
     # ── Funde ohne HA-Eintrag aus der Liste nehmen ────────────────────────────
     async def forget_found(self, mac: str, permanent: bool) -> str:
         """Bluetooth-/Netzwerk-Fund verwerfen. permanent: in HA ignorieren (taucht nicht wieder auf)."""
