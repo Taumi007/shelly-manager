@@ -136,6 +136,7 @@ class Virtual:
     def public(self, vd: dict) -> dict:
         out = {k: v for k, v in vd.items() if k != "deploy"}
         out["deploy"] = {mac: {k: v for k, v in d.items() if k != "hash"} for mac, d in (vd.get("deploy") or {}).items()}
+        out["modes"] = vtypes.TYPES[vd["type"]].modes_for(vd)
         try:
             p = vtypes.plan(vd, self.devices())
             out["plan"] = {"hosts": list(p["scripts"]), "fixed_ip": p["fixed_ip"], "webhooks": p["webhooks"],
@@ -256,7 +257,7 @@ class Virtual:
         old = self.cfg.get(vid)
         vd = {"id": vid, "type": data["type"], "name": data["name"].strip() or vtypes.TYPES[data["type"]].label,
               "area_id": data.get("area_id"), "members": data.get("members") or {}, "options": data.get("options") or {},
-              "state": (old or {}).get("state") or vtypes.initial_state({**data, "id": vid}),
+              "state": vtypes.fit_state({**data, "id": vid}, (old or {}).get("state")),
               "deploy": (old or {}).get("deploy") or {}, "created_at": (old or {}).get("created_at") or time.time()}
         vtypes.plan(vd, self.devices())  # wirft PlanError mit verständlichem Text
         self.cfg[vid] = vd
@@ -536,9 +537,9 @@ class Virtual:
         sensor = (vd.get("members") or {}).get("sensor") or {}
         return sensor.get("entity_id") or self.sensor_entity(sensor.get("mac"), sensor.get("key"))
 
-    def actor_entities(self, vd: dict) -> list[str]:
+    def actor_entities(self, vd: dict, role: str = "actors") -> list[str]:
         out = []
-        actors = (vd.get("members") or {}).get("actors") or []
+        actors = (vd.get("members") or {}).get(role) or []
         for a in actors if isinstance(actors, list) else [actors]:
             dev = self.m.collect_one(a.get("mac")) or {}
             ent = (((dev.get("ha") or {}).get("entities") or {}).get(a.get("key")) or {}).get("switch")

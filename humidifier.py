@@ -8,9 +8,6 @@ from homeassistant.components.humidifier import (HumidifierAction, HumidifierDev
 from . import vtypes
 from .ventity import VEntity, setup_platform
 
-MODES = {"dry": "Entfeuchten", "wet": "Befeuchten"}
-BY_LABEL = {v: k for k, v in MODES.items()}
-
 
 async def async_setup_entry(hass, entry, async_add_entities) -> None:
     setup_platform(entry, "humidifier", lambda v, vd: [VirtualHygrostat(v, vd)], async_add_entities)
@@ -20,23 +17,39 @@ class VirtualHygrostat(VEntity, HumidifierEntity):
     suffix = "humidifier"
     _attr_name = None
     _attr_supported_features = HumidifierEntityFeature.MODES
-    _attr_available_modes = list(MODES.values())
 
     def watched_entities(self) -> list[str]:
-        return [e for e in [self.v.current_entity(self.vd), *self.v.actor_entities(self.vd)] if e]
+        return [e for e in [self.v.current_entity(self.vd), *self.v.actor_entities(self.vd),
+                            *self.v.actor_entities(self.vd, "actors_wet")] if e]
+
+    @property
+    def _type(self) -> vtypes.Hygrostat:
+        return vtypes.TYPES["hygrostat"]
 
     @property
     def _opts(self) -> dict:
-        return vtypes.TYPES["hygrostat"].opts(self.vd)
+        return self._type.opts(self.vd)
+
+    @property
+    def _modes(self) -> dict[str, str]:
+        """Betriebsarten ohne »Aus« (Ein/Aus ist in HA ein eigener Schalter)."""
+        return {k: v for k, v in self._type.modes_for(self.vd).items() if k != "off"}
 
     @property
     def _mode(self) -> str:
         md = self.state_.get("md")
-        return md if md in MODES else (self.state_.get("last_md") or "dry")
+        if md in self._modes:
+            return md
+        last = self.state_.get("last_md")
+        return last if last in self._modes else next(iter(self._modes), "dry")
+
+    @property
+    def available_modes(self) -> list[str]:
+        return list(self._modes.values())
 
     @property
     def device_class(self) -> HumidifierDeviceClass:
-        return HumidifierDeviceClass.DEHUMIDIFIER if self._mode == "dry" else HumidifierDeviceClass.HUMIDIFIER
+        return HumidifierDeviceClass.HUMIDIFIER if self._opts["function"] == "wet" else HumidifierDeviceClass.DEHUMIDIFIER
 
     @property
     def min_humidity(self) -> float:
@@ -51,8 +64,8 @@ class VirtualHygrostat(VEntity, HumidifierEntity):
         return self.state_.get("md", "off") != "off"
 
     @property
-    def mode(self) -> str:
-        return MODES[self._mode]
+    def mode(self) -> str | None:
+        return self._modes.get(self._mode)
 
     @property
     def target_humidity(self) -> float | None:
@@ -66,12 +79,14 @@ class VirtualHygrostat(VEntity, HumidifierEntity):
     def action(self) -> HumidifierAction | None:
         if not self.is_on:
             return HumidifierAction.OFF
-        on = self._actors_on()
-        if on is None:
+        dry, wet = self._actors_on("actors"), self._actors_on("actors_wet")
+        if dry:
+            return HumidifierAction.DRYING
+        if wet:
+            return HumidifierAction.HUMIDIFYING
+        if dry is None and wet is None:
             return None
-        if not on:
-            return HumidifierAction.IDLE
-        return HumidifierAction.DRYING if self._mode == "dry" else HumidifierAction.HUMIDIFYING
+        return HumidifierAction.IDLE
 
     async def async_turn_on(self, **kwargs) -> None:
         await self._set(md=self._mode)
@@ -83,4 +98,5 @@ class VirtualHygrostat(VEntity, HumidifierEntity):
         await self._set(sp=humidity)
 
     async def async_set_mode(self, mode: str) -> None:
-        await self._set(md=BY_LABEL.get(mode, mode))
+        by_label = {v: k for k, v in self._modes.items()}
+        await self._set(md=by_label.get(mode, mode))

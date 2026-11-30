@@ -89,7 +89,7 @@ function run(template, cfg, kvs, status) {
 {
   const st = {};
   const s = run("regulator", { q: "t", f: "tC", sk: "temperature:0", loc: false, hy: 0.3, mc: 60, to: 14400, fs: "off", mq: "",
-    t: [{ ip: "", c: "switch", id: 0 }], modes: ["heat", "cool", "off"] }, '{"en":true,"md":"heat","sp":21}', st);
+    t: [{ ip: "", c: "switch", id: 0 }], t2: [], mm: { heat: ["u", ""], cool: ["d", ""] } }, '{"en":true,"md":"heat","sp":21}', st);
   s.advance(100);
   const res = { send() {} };
   s.handlers.endpoints.v({ query: "v=20.5" }, res);
@@ -111,6 +111,23 @@ function run(template, cfg, kvs, status) {
   s.calls.length = 0;
   s.advance(14400 * 1000 + 60000);
   assert.ok(s.sets().includes("Switch.Set 0 false"), "Zeitlimit ohne Messwert → aus");
-  assert.strictEqual(JSON.parse(s.fns.diag()).out, false);
+  assert.deepStrictEqual(JSON.parse(s.fns.diag()).out, [false, null]);
   console.log("ok regulator");
+}
+
+// Hygrostat »Beides«: Gruppe 0 entfeuchtet über 63 %, Gruppe 1 befeuchtet unter 57 %, nie beide zugleich
+{
+  const s = run("regulator", { f: "rh", sk: "humidity:0", loc: false, hy: 3, mc: 0, to: 0, fs: "off", mq: "",
+    t: [{ ip: "10.0.0.2", c: "switch", id: 0 }], t2: [{ ip: "", c: "switch", id: 0 }],
+    mm: { auto: ["d", "u"], dry: ["d", ""], wet: ["", "u"] } }, '{"en":true,"md":"auto","sp":60}', {});
+  s.advance(100);
+  const step = (v) => { s.calls.length = 0; s.fns.feed(v); s.advance(100); return s.sets(); };
+  assert.deepStrictEqual(step(60), ["http://10.0.0.2/rpc/Switch.Set?id=0&on=false", "Switch.Set 0 false"], "am Sollwert: definiert beide aus");
+  assert.deepStrictEqual(step(64), ["http://10.0.0.2/rpc/Switch.Set?id=0&on=true"], "zu feucht → entfeuchten");
+  assert.deepStrictEqual(step(61), [], "über dem Sollwert weiter entfeuchten");
+  assert.deepStrictEqual(step(59.5), ["http://10.0.0.2/rpc/Switch.Set?id=0&on=false"], "unter dem Sollwert → Entfeuchter aus");
+  assert.deepStrictEqual(step(58), [], "Totzone");
+  assert.deepStrictEqual(step(56), ["Switch.Set 0 true"], "zu trocken → befeuchten");
+  assert.deepStrictEqual(step(60.5), ["Switch.Set 0 false"], "über dem Sollwert → Befeuchter aus");
+  console.log("ok hygrostat auto");
 }

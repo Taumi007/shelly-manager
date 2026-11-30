@@ -42,10 +42,13 @@ function setOut(t, on) {
   if (t.ip === "") queue.push([m + ".Set", { id: t.id, on: on }]);
   else queue.push(["HTTP.GET", { url: "http://" + t.ip + "/rpc/" + m + ".Set?id=" + t.id + "&on=" + (on ? "true" : "false"), timeout: 5 }]);
 }
-function setAll(on) {
+function setList(list, on) {
   LASTA = [on, now()];
-  for (var i = 0; i < CFG.t.length; i++) setOut(CFG.t[i], on);
+  for (var i = 0; i < list.length; i++) setOut(list[i], on);
   kick();
+}
+function setAll(on) {
+  setList(CFG.t, on);
 }
 
 function load() {

@@ -67,8 +67,8 @@ class VEntity(Entity):
         except ValueError:
             return None
 
-    def _actors_on(self) -> bool | None:
-        states = [self.hass.states.get(e) for e in self.v.actor_entities(self.vd)]
+    def _actors_on(self, role: str = "actors") -> bool | None:
+        states = [self.hass.states.get(e) for e in self.v.actor_entities(self.vd, role)]
         states = [s for s in states if s is not None and s.state in ("on", "off")]
         if not states:
             return None

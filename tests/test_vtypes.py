@@ -111,13 +111,41 @@ def test_hygrostat_and_state():
     vd = {"id": "hy0001", "type": "hygrostat", "members": {
         "sensor": {"mac": "HT", "key": "humidity:0"}, "actors": [{"mac": "HEAT", "key": "switch:0"}]}}
     p = vt.plan(vd, DEV)
-    assert p["scripts"]["HEAT"]["cfg"]["f"] == "rh" and p["webhooks"][0]["event"] == "humidity.change"
+    cfg = p["scripts"]["HEAT"]["cfg"]
+    assert cfg["f"] == "rh" and p["webhooks"][0]["event"] == "humidity.change"
+    assert cfg["mm"] == {"dry": ["d", ""]} and cfg["t2"] == []
+    assert vt.TYPES["hygrostat"].modes_for(vd) == {"dry": "Entfeuchten", "off": "Aus"}
     st = vt.initial_state(vd)
     assert st == {"en": True, "md": "dry", "sp": 60.0}
-    st = vt.clamp_state({**vd, "state": st}, {"sp": 95, "md": "wet"})
-    assert st["sp"] == 80.0 and st["md"] == "wet"
-    raises(lambda: vt.clamp_state(vd, {"md": "heat"}), "Unbekannter Modus")
-    assert json.loads(vt.kvs_value(st)) == {"en": True, "md": "wet", "sp": 80}
+    raises(lambda: vt.clamp_state(vd, {"md": "wet"}), "Unbekannter Modus")
+    st = vt.clamp_state({**vd, "state": st}, {"sp": 95})
+    assert st["sp"] == 80.0
+    assert json.loads(vt.kvs_value(st)) == {"en": True, "md": "dry", "sp": 80}
+
+
+def test_hygrostat_functions():
+    base = {"id": "hy0001", "type": "hygrostat"}
+    sensor = {"mac": "HT", "key": "humidity:0"}
+    # Nur befeuchten: Befeuchter-Rolle zählt, Entfeuchter-Rolle wird ignoriert
+    vd = {**base, "options": {"function": "wet"}, "members": {"sensor": sensor,
+          "actors": [{"mac": "MON", "key": "switch:0"}], "actors_wet": [{"mac": "HEAT", "key": "switch:0"}]}}
+    cfg = vt.plan(vd, DEV)["scripts"]["HEAT"]["cfg"]
+    assert cfg["t"] == [] and cfg["t2"] == [{"ip": "", "c": "switch", "id": 0}] and cfg["mm"] == {"wet": ["", "u"]}
+    assert vt.initial_state(vd)["md"] == "wet"
+    # Beides: zwei Gruppen am selben Gerät, Modus »Automatisch« zuerst
+    vd = {**base, "options": {"function": "both"}, "members": {"sensor": sensor,
+          "actors": [{"mac": "HEAT", "key": "switch:0"}], "actors_wet": [{"mac": "HEAT", "key": "switch:1"}]}}
+    cfg = vt.plan(vd, DEV)["scripts"]["HEAT"]["cfg"]
+    assert cfg["mm"]["auto"] == ["d", "u"] and len(cfg["t"]) == 1 and len(cfg["t2"]) == 1
+    assert list(vt.TYPES["hygrostat"].modes_for(vd)) == ["auto", "dry", "wet", "off"]
+    assert vt.initial_state(vd)["md"] == "auto"
+    raises(lambda: vt.plan({**vd, "members": {"sensor": sensor, "actors": [{"mac": "HEAT", "key": "switch:0"}]}}, DEV),
+           "Befeuchter")
+    raises(lambda: vt.plan({**vd, "members": {"sensor": sensor, "actors": [{"mac": "HEAT", "key": "switch:0"}],
+                                              "actors_wet": [{"mac": "HEAT", "key": "switch:0"}]}}, DEV), "gleichzeitig")
+    # Betriebsart von »Beides« auf »Entfeuchten« geändert → gespeicherter Modus »auto« fällt weg
+    st = vt.fit_state({**vd, "options": {"function": "dry"}}, {"en": False, "md": "auto", "sp": 55, "last_md": "wet"})
+    assert st == {"en": False, "md": "dry", "sp": 55}
 
 
 def test_catalog_is_json():

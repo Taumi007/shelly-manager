@@ -6,6 +6,9 @@ import { MDI, fmtAgo, h, icon, spinner } from "./util.js";
 const LEVEL = { ok: [MDI.ok, "ok"], info: [MDI.info, "muted"], warn: [MDI.alert, "sev-warning"], error: [MDI.error, "sev-error"] };
 const loading = (text) => h("p", { class: "row muted small" }, spinner(16), text);
 const errText = (err) => String(err?.message ?? err);
+const memberId = (m) => (m.mac ? `${m.mac}|${m.key}` : `ent|${m.entity_id}`);
+// Rolle nur zeigen, wenn die zugehörige Option passt (z. B. Befeuchter nur bei Betriebsart »Befeuchten«/»Beides«)
+const roleActive = (role, opts) => Object.entries(role.show_if ?? {}).every(([k, vals]) => vals.includes(opts?.[k]));
 
 export function virtualView(panel) {
   const root = h("div", { class: "view" }, h("p", { class: "empty" }, "Lade …"));
@@ -53,13 +56,14 @@ function itemCard(panel, vd, type, allTypes, reload) {
   const status = errors.length ? h("span", { class: "sev-error small" }, icon(MDI.error, 14), errors[0])
     : vd.deployed ? h("span", { class: "ok small" }, icon(MDI.ok, 14), `übertragen ${fmtAgo(Math.max(...deploy.map(([, d]) => d.deployed_at ?? 0)))}`)
       : h("span", { class: "sev-warning small" }, icon(MDI.alert, 14), "noch nicht übertragen");
-  const members = (type?.roles ?? []).map((role) => {
+  const opts = { ...Object.fromEntries((type?.options ?? []).map((o) => [o.key, o.default])), ...vd.options };
+  const members = (type?.roles ?? []).filter((role) => roleActive(role, opts)).map((role) => {
     const val = vd.members?.[role.key];
     const list = Array.isArray(val) ? val : (val ? [val] : []);
     return h("div", { class: "small" }, h("span", { class: "muted" }, `${role.label}: `), list.map((m) => memberLabel(panel, m)).join(", ") || "–");
   });
-  const regulator = "md" in st;
-  const modes = regulator ? Object.entries(modeLabels(type)) : [];
+  const modes = Object.entries(vd.modes ?? {});
+  const regulator = modes.length > 0;
 
   async function setState(changes) {
     try {
@@ -93,10 +97,6 @@ function itemCard(panel, vd, type, allTypes, reload) {
       h("button", { class: "btn", onclick: () => diagDialog(panel, vd) }, "Diagnose"),
       h("span", { class: "grow" }),
       h("button", { class: "btn danger", onclick: () => removeDialog(panel, vd, reload) }, "Entfernen …")));
-}
-
-function modeLabels(type) {
-  return type.key === "hygrostat" ? { dry: "Entfeuchten", wet: "Befeuchten", off: "Aus" } : { heat: "Heizen", cool: "Kühlen", off: "Aus" };
 }
 
 async function redeploy(panel, vd, reload) {
@@ -226,8 +226,11 @@ async function wizard(panel, types, existing, reload) {
             h("option", { value: "" }, "(kein Bereich)"),
             (panel.areas ?? []).map((a) => h("option", { value: a.id, selected: a.id === v.area_id }, a.name)))),
       ];
-      for (const role of type.roles) out.push(rolePicker(role, v, redraw));
-      const basic = type.options.filter((o) => !o.advanced && visible(o, v));
+      // Optionen, von denen abhängt, welche Rollen es gibt (z. B. Betriebsart), stehen vor den Rollen
+      const lead = new Set(type.roles.flatMap((r) => Object.keys(r.show_if ?? {})));
+      out.push(...type.options.filter((o) => lead.has(o.key)).map((o) => optionField(o, v.options)));
+      for (const role of type.roles) if (roleActive(role, v.options)) out.push(rolePicker(role, v, redraw));
+      const basic = type.options.filter((o) => !o.advanced && !lead.has(o.key) && visible(o, v));
       const adv = type.options.filter((o) => o.advanced && visible(o, v));
       out.push(...basic.map((o) => optionField(o, v.options)));
       if (adv.length) out.push(h("details", {}, h("summary", {}, "Erweitert"), h("div", { class: "form" }, ...adv.map((o) => optionField(o, v.options)))));
@@ -271,8 +274,6 @@ async function wizard(panel, types, existing, reload) {
       .map((e) => ({ entity_id: e.entity_id, label: `${e.name} (${e.value})` })) : [];
     return { shelly: out.sort((a, b) => a.label.localeCompare(b.label, "de")), ents };
   }
-
-  const memberId = (m) => (m.mac ? `${m.mac}|${m.key}` : `ent|${m.entity_id}`);
 
   function rolePicker(role, v, redraw) {
     const help = role.help ? h("span", { class: "small muted" }, role.help) : null;

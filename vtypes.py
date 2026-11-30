@@ -39,6 +39,7 @@ class Role:
     max: int = 1
     help: str = ""
     allow_entity: bool = False  # Sensor darf eine beliebige HA-Entität sein (nur mit Übertragung »ha«)
+    show_if: dict = field(default_factory=dict)  # nur sichtbar/verwendet, wenn Option in den Werten liegt
 
 
 @dataclass
@@ -67,6 +68,14 @@ class VType:
     entities: tuple[str, ...] = ("switch",)   # »switch« = Automatik an/aus, gibt es für jeden Typ
     state_defaults: dict = {}
 
+    def modes_for(self, vd: dict) -> dict[str, str]:
+        """Betriebsarten dieses Geräts (Schlüssel → Anzeigename); leer = keine."""
+        return {}
+
+    def role_active(self, role: Role, vd: dict) -> bool:
+        o = self.opts(vd)
+        return all(o.get(k) in v for k, v in role.show_if.items())
+
     def describe(self) -> dict:
         return {"key": self.key, "label": self.label, "icon": self.icon, "description": self.description,
                 "roles": [asdict(r) for r in self.roles], "options": [asdict(o) for o in self.options],
@@ -81,6 +90,8 @@ class VType:
 
     # ── gemeinsame Prüfungen ─────────────────────────────────────────────────
     def _members(self, vd: dict, role: Role) -> list[dict]:
+        if not self.role_active(role, vd):
+            return []
         val = (vd.get("members") or {}).get(role.key)
         items = val if isinstance(val, list) else ([val] if val else [])
         items = [x for x in items if isinstance(x, dict) and (x.get("mac") or x.get("entity_id"))]
@@ -243,15 +254,28 @@ class _Regulator(VType):
                    help="Leer = <Topic-Präfix des Sensors>/events/rpc"),
         )
 
+    # Richtung je Modus und Ausgangsgruppe: u = Ausgang erhöht den Wert, d = senkt ihn, "" = aus
+    def directions(self, vd: dict) -> dict[str, list[str]]:
+        raise NotImplementedError
+
+    def modes_for(self, vd: dict) -> dict[str, str]:
+        return {k: v for k, v in self.modes.items() if k in self.directions(vd) or k == "off"}
+
+    def groups(self, vd: dict) -> tuple[list[dict], list[dict]]:
+        """(Gruppe 0, Gruppe 1) der Ausgänge."""
+        return self._members(vd, self.roles[1]), []
+
     @property
     def state_defaults(self) -> dict:  # type: ignore[override]
-        first = next(iter(self.modes))
-        return {"en": True, "md": first, "sp": next(o.default for o in self.options if o.key == "setpoint")}
+        return {"en": True, "md": next(iter(self.modes)), "sp": next(o.default for o in self.options if o.key == "setpoint")}
 
     def compile(self, vd: dict, devices: dict) -> dict:
         o = self.opts(vd)
         sensor = self._members(vd, self.roles[0])[0]
-        actors = self._members(vd, self.roles[1])
+        g0, g1 = self.groups(vd)
+        actors = g0 + g1
+        if not actors:
+            raise PlanError("Bitte mindestens einen Ausgang wählen")
         tr = o["transport"]
         notes: list[str] = []
         if not sensor.get("mac") and tr != "ha":
@@ -276,8 +300,8 @@ class _Regulator(VType):
             raise PlanError("Kleinster Sollwert muss unter dem größten liegen")
         cfg = {"id": vd["id"], "q": self.quantity, "f": self.field_name, "sk": sk, "loc": tr == "local",
                "hy": float(o["hysteresis"]), "mc": int(o["min_cycle"]), "to": int(o["timeout"]) * 60,
-               "fs": o["failsafe"], "mq": "", "t": [target(a, host, devices, "Ausgang") for a in actors],
-               "modes": list(self.modes)}
+               "fs": o["failsafe"], "mq": "", "t": [target(a, host, devices, "Ausgang") for a in g0],
+               "t2": [target(a, host, devices, "Ausgang") for a in g1], "mm": self.directions(vd)}
         webhooks: list[dict] = []
         if tr == "mqtt":
             prefix = (sdev.get("mqtt_prefix") or "").strip()
@@ -318,6 +342,9 @@ class Thermostat(_Regulator):
     def __init__(self) -> None:
         self.options = self._base_options(0.3, 21.0, 5.0, 30.0, "°C", 0.1)
 
+    def directions(self, vd: dict) -> dict[str, list[str]]:
+        return {"heat": ["u", ""], "cool": ["d", ""]}
+
 
 class Hygrostat(_Regulator):
     key = "hygrostat"
@@ -326,15 +353,39 @@ class Hygrostat(_Regulator):
     description = ("Ein Feuchtesensor schaltet Entfeuchter, Lüfter oder Befeuchter. Läuft lokal auf dem Shelly "
                    "und erscheint in HA als Luftbefeuchter/-entfeuchter.")
     quantity, sensor_comp, event, token, field_name = "h", "humidity", "humidity.change", "${ev.rh}", "rh"
-    modes = {"dry": "Entfeuchten", "wet": "Befeuchten", "off": "Aus"}
+    modes = {"auto": "Automatisch", "dry": "Entfeuchten", "wet": "Befeuchten", "off": "Aus"}
     entities = ("switch", "humidifier")
     roles = (
         Role("sensor", "Feuchtesensor", "sensor", accepts=("humidity",), allow_entity=True),
-        Role("actors", "Ausgang (Entfeuchter / Lüfter / Befeuchter)", "channels", max=4),
+        Role("actors", "Entfeuchter / Lüfter", "channels", min=0, max=4, show_if={"function": ["dry", "both"]}),
+        Role("actors_wet", "Befeuchter", "channels", min=0, max=4, show_if={"function": ["wet", "both"]}),
     )
 
     def __init__(self) -> None:
-        self.options = self._base_options(3.0, 60.0, 30.0, 80.0, "%", 1.0)
+        self.options = (Option("function", "Betriebsart", "enum", "dry",
+                               options={"dry": "Entfeuchten", "wet": "Befeuchten",
+                                        "both": "Beides (Entfeuchter und Befeuchter)"}),
+                        *self._base_options(3.0, 60.0, 30.0, 80.0, "%", 1.0))
+
+    def directions(self, vd: dict) -> dict[str, list[str]]:
+        fn = self.opts(vd)["function"]
+        if fn == "wet":
+            return {"wet": ["", "u"]}
+        if fn == "both":
+            # Automatisch: unter dem Sollwert befeuchten, darüber entfeuchten – nie beides zugleich
+            return {"auto": ["d", "u"], "dry": ["d", ""], "wet": ["", "u"]}
+        return {"dry": ["d", ""]}
+
+    def groups(self, vd: dict) -> tuple[list[dict], list[dict]]:
+        g0, g1 = self._members(vd, self.roles[1]), self._members(vd, self.roles[2])
+        fn = self.opts(vd)["function"]
+        if fn in ("dry", "both") and not g0:
+            raise PlanError("Entfeuchter / Lüfter: bitte mindestens 1 auswählen")
+        if fn in ("wet", "both") and not g1:
+            raise PlanError("Befeuchter: bitte mindestens 1 auswählen")
+        if {(a["mac"], a["key"]) for a in g0} & {(a["mac"], a["key"]) for a in g1}:
+            raise PlanError("Ein Ausgang kann nicht gleichzeitig Entfeuchter und Befeuchter sein")
+        return g0, g1
 
 
 TYPES: dict[str, VType] = {t.key: t for t in (MasterSlave(), LightGroup(), Thermostat(), Hygrostat())}
@@ -356,8 +407,23 @@ def plan(vd: dict, devices: dict[str, dict]) -> dict:
 def initial_state(vd: dict) -> dict:
     t = TYPES[vd["type"]]
     st = {"en": True, **(t.state_defaults or {})}
+    modes = t.modes_for(vd)
+    if modes:
+        st["md"] = next(iter(modes))
     if "sp" in st:
         st["sp"] = float(t.opts(vd).get("setpoint", st["sp"]))
+    return st
+
+
+def fit_state(vd: dict, state: dict | None) -> dict:
+    """Gespeicherten Zustand an eine geänderte Konfiguration anpassen (z. B. Modus fällt weg)."""
+    t = TYPES[vd["type"]]
+    st = {**initial_state(vd), **(state or {})}
+    modes = t.modes_for(vd)
+    if modes and st.get("md") not in modes:
+        st["md"] = next(iter(modes))
+    if modes and st.get("last_md") not in modes:
+        st.pop("last_md", None)
     return st
 
 
@@ -368,7 +434,7 @@ def clamp_state(vd: dict, state: dict) -> dict:
     if "en" in state:
         out["en"] = bool(state["en"])
     if "md" in state and isinstance(t, _Regulator):
-        if state["md"] not in t.modes:
+        if state["md"] not in t.modes_for(vd):
             raise PlanError(f"Unbekannter Modus {state['md']!r}")
         out["md"] = state["md"]
     if "sp" in state and isinstance(t, _Regulator):
