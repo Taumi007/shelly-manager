@@ -1,0 +1,36 @@
+# Legt Tag und GitHub-Release an, sobald auf main eine neue Version in manifest.json steht.
+# Release-Notizen: der Abschnitt »## <Version> …« aus CHANGELOG.md.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: [manifest.json, CHANGELOG.md, .github/workflows/release.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version lesen
+        id: v
+        run: echo "version=$(jq -r .version manifest.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Release anlegen, falls die Version neu ist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "v$VERSION gibt es schon – nichts zu tun"
+            exit 0
+          fi
+          awk -v v="$VERSION" '/^## /{p = ($2 == v); next} p' CHANGELOG.md > notes.md
+          title=$(grep -m1 "^## $VERSION" CHANGELOG.md | sed 's/^## //')
+          [ -s notes.md ] || echo "Version $VERSION" > notes.md
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "${title:-$VERSION}" --notes-file notes.md

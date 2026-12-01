@@ -35,6 +35,10 @@ python3 tests/test_model.py
 python3 tests/test_vtypes.py   # inkl. Simulation der Shelly-Scripts (Node.js, falls installiert)
 ```
 
+## Version und Release
+
+Version in `manifest.json` anheben und einen Abschnitt `## <Version> – Titel` in `CHANGELOG.md` ergänzen. Nach dem Push auf `main` legt der Workflow `.github/workflows/release.yml` Tag und Release automatisch an.
+
 ## Lizenz
 
 MIT – siehe [LICENSE](LICENSE).
