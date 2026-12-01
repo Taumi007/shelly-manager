@@ -449,10 +449,8 @@ class Virtual:
         self.cfg.pop(vid, None)
         self.m._save()
         # HA-Gerät und Entitäten entfernen
-        dev_reg = dr.async_get(self.hass)
-        device = dev_reg.async_get_device(identifiers={(DOMAIN, f"vd_{vid}")})
-        if device is not None:
-            dev_reg.async_remove_device(device.id)
+        if (device := self._ha_device(vid)) is not None:
+            dr.async_get(self.hass).async_remove_device(device.id)
         return {"removed": True, "problems": problems}
 
     # ── Zustand (Automatik, Modus, Sollwert) ──────────────────────────────────
@@ -573,9 +571,17 @@ class Virtual:
             await self._feed(vd["id"], st.state)
 
     # ── HA-Gerät ──────────────────────────────────────────────────────────────
+    def _ha_device(self, vid: str):
+        """HA-Gerät eines virtuellen Geräts (über die Geräte dieses Eintrags statt der veralteten Suche per Kennung)."""
+        ident = (DOMAIN, f"vd_{vid}")
+        for device in dr.async_entries_for_config_entry(dr.async_get(self.hass), self.m.entry.entry_id):
+            if ident in device.identifiers:
+                return device
+        return None
+
     def _sync_area(self, vd: dict) -> None:
         dev_reg = dr.async_get(self.hass)
-        device = dev_reg.async_get_device(identifiers={(DOMAIN, f"vd_{vd['id']}")})
+        device = self._ha_device(vd["id"])
         if device is not None and (device.area_id != vd.get("area_id") or device.name != vd["name"]):
             dev_reg.async_update_device(device.id, area_id=vd.get("area_id"), name=vd["name"])
 

@@ -9,6 +9,8 @@ from . import vtypes
 from .ventity import VEntity, setup_platform
 
 MODE_TO_HA = {"heat": HVACMode.HEAT, "cool": HVACMode.COOL, "off": HVACMode.OFF}
+# Neuere HA-Versionen erwarten native_*-Eigenschaften, ältere die bisherigen Namen
+NATIVE = hasattr(ClimateEntity, "native_current_temperature")
 HA_TO_MODE = {v: k for k, v in MODE_TO_HA.items()}
 
 
@@ -19,7 +21,6 @@ async def async_setup_entry(hass, entry, async_add_entities) -> None:
 class VirtualThermostat(VEntity, ClimateEntity):
     suffix = "climate"
     _attr_name = None
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_target_temperature_step = 0.1
     _attr_hvac_modes = [HVACMode.HEAT, HVACMode.COOL, HVACMode.OFF]
     _attr_supported_features = (ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.TURN_ON
@@ -41,13 +42,20 @@ class VirtualThermostat(VEntity, ClimateEntity):
     def max_temp(self) -> float:
         return float(self._opts["max"])
 
-    @property
-    def current_temperature(self) -> float | None:
+    def _current(self) -> float | None:
         return self._float(self.v.current_entity(self.vd))
 
-    @property
-    def target_temperature(self) -> float | None:
+    def _target(self) -> float | None:
         return self.state_.get("sp")
+
+    if NATIVE:
+        _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
+        native_current_temperature = property(_current)
+        native_target_temperature = property(_target)
+    else:
+        _attr_temperature_unit = UnitOfTemperature.CELSIUS
+        current_temperature = property(_current)
+        target_temperature = property(_target)
 
     @property
     def hvac_mode(self) -> HVACMode:

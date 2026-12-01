@@ -45,7 +45,12 @@ class VEntity(Entity):
         self.async_on_remove(async_dispatcher_connect(self.hass, signal(self.vid), self._changed))
         ents = self.watched_entities()
         if ents:
-            self.async_on_remove(async_track_state_change_event(self.hass, ents, lambda _e: self._changed()))
+            # Als Callback markiert, sonst führt HA die Funktion in einem Worker-Thread aus
+            @callback
+            def entity_changed(_event) -> None:
+                self._changed()
+
+            self.async_on_remove(async_track_state_change_event(self.hass, ents, entity_changed))
         # Bereich beim ersten Anlegen übernehmen
         self.v._sync_area(self.vd)
 
