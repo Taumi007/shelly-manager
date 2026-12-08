@@ -266,7 +266,6 @@ class Migration:
             if res.get("need_password"):
                 raise MigrationError("Das neue Gerät hat ein Gerätepasswort – bitte zuerst über »In HA einrichten« hinzufügen")
         await self._wait_ready(new)
-        self.m.data.get("new_devices", {}).pop(new, None)
         return None
 
     async def _wait_ready(self, mac: str) -> dict:
@@ -291,6 +290,9 @@ class Migration:
         ha = (ctx["backup"] or {}).get("ha") or {}
         new_cfg = await self._rpc(new, "Shelly.GetConfig")
         ctx["new_cfg"] = new_cfg
+        # Das neue Gerät wird jetzt eingerichtet – nicht mehr als »neu, noch nicht konfiguriert« anbieten
+        # (auch wenn es schon vor dem Assistenten in HA war und das Koppeln entfallen ist)
+        self.m.provision.dismiss(new)
         done = []
         name = migrate.device_name(cfg)
         if name:
