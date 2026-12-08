@@ -120,7 +120,7 @@ class Migration:
         entities = None
         new_entry = _entry(self.hass, tgt["mac"])
         if new_entry is not None:
-            new_regs = self._entities(new_entry)
+            new_regs = self._entity_list(new_entry)
             entities = migrate.entity_plan(regs, new_regs, src["mac"], tgt["mac"])
         extras = b if src["backup"] else {}
         user_scripts = [s for s in (extras.get("scripts") or []) if not str(s.get("name", "")).startswith(MANAGED_SCRIPTS)]
@@ -178,7 +178,7 @@ class Migration:
             out.append("Das neue Gerät hat keine Schaltausgänge (switch) – Ausgänge können nicht übernommen werden.")
         return out
 
-    def _entities(self, entry) -> list[dict]:
+    def _entity_list(self, entry) -> list[dict]:
         return [{"id": e.id, "entity_id": e.entity_id, "unique_id": e.unique_id, "domain": e.domain}
                 for e in er.async_entries_for_config_entry(er.async_get(self.hass), entry.entry_id)]
 
@@ -392,7 +392,7 @@ class Migration:
         if entry is None:
             raise MigrationError("Neues Gerät ist nicht in HA")
         ent_reg, dev_reg = er.async_get(self.hass), dr.async_get(self.hass)
-        plan = migrate.entity_plan(old_regs, self._entities(entry), ctx["old"] or "", ctx["new"])
+        plan = migrate.entity_plan(old_regs, self._entity_list(entry), ctx["old"] or "", ctx["new"])
         moved, conflicts = 0, []
         id_map: dict[str, str] = {}
         old_by_id = {e["entity_id"]: e for e in old_regs}

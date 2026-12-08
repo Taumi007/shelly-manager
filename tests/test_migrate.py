@@ -119,6 +119,20 @@ def test_device_map():
     assert mg.device_map(old, new) == {"D1": "N1", "D2": "N2"}
 
 
+def test_no_duplicate_methods():
+    """Doppelte Methodennamen überschreiben sich stillschweigend (Schritt »_entities« vs. Hilfsfunktion)."""
+    import ast
+    root = Path(__file__).parents[1]
+    for name in ("migration.py", "backups.py", "virtual.py", "reset.py"):
+        tree = ast.parse((root / name).read_text())
+        for cls in [n for n in tree.body if isinstance(n, ast.ClassDef)]:
+            seen = set()
+            for fn in cls.body:
+                if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    assert fn.name not in seen, f"{name}: {cls.name}.{fn.name} doppelt"
+                    seen.add(fn.name)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):
