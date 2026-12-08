@@ -1054,6 +1054,15 @@ def ws_migrate_start(hass: HomeAssistant, connection, msg) -> None:
     connection.send_result(msg["id"], {"steps": order})
 
 
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "shelly_manager/migrate/cancel", vol.Required("op_id"): str})
+@callback
+def ws_migrate_cancel(hass: HomeAssistant, connection, msg) -> None:
+    if (m := _manager(hass, connection, msg)) is None:
+        return
+    connection.send_result(msg["id"], {"cancelled": m.migration.cancel(msg["op_id"])})
+
+
 @callback
 def async_register_commands(hass: HomeAssistant) -> None:
     for cmd in (ws_get, ws_device, ws_refresh, ws_scan, ws_subscribe, ws_names_preview, ws_names_apply, ws_input_set,
@@ -1068,5 +1077,5 @@ def async_register_commands(hass: HomeAssistant) -> None:
                 ws_virtual_list, ws_virtual_sources, ws_virtual_check, ws_virtual_fix_ip, ws_virtual_save,
                 ws_virtual_deploy, ws_virtual_sensor, ws_virtual_remove, ws_virtual_state, ws_virtual_diag,
                 ws_backups_list, ws_backups_get, ws_backups_create, ws_backups_delete, ws_backups_import,
-                ws_migrate_preview, ws_migrate_start):
+                ws_migrate_preview, ws_migrate_start, ws_migrate_cancel):
         websocket_api.async_register_command(hass, cmd)

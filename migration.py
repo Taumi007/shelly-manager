@@ -30,6 +30,10 @@ WAIT_HA = 180        # s: so lange auf das neue Gerät in HA warten
 WAIT_BACK = 120      # s: so lange nach einem Neustart auf das Gerät warten
 FW_CHECKS = 4        # so oft nach Updates suchen – frisch eingerichtete Geräte finden sie oft erst nach einer Weile
 FW_CHECK_GAP = 15    # s zwischen zwei Suchen
+FW_ROUNDS = 5        # höchstens so viele Updates nacheinander (manche Geräte müssen über Zwischenversionen)
+FW_STALL = 240       # s ohne Fortschritt, Neustart oder neue Version → Update gilt als nicht gestartet
+FW_ROUND_TIMEOUT = 20 * 60
+FW_POLL = 5
 CHUNK = 1000
 MANAGED_SCRIPTS = ("shelly-manager-", "shm-vd-")
 
@@ -67,6 +71,18 @@ class Migration:
         self.m = manager
         self.hass = manager.hass
         self.running: dict[str, dict] = {}   # op_id → Zustand
+        self._cancel: set[str] = set()
+
+    def cancel(self, op_id: str) -> bool:
+        """Abbrechen: der laufende Schritt hört an der nächsten sicheren Stelle auf, die übrigen entfallen."""
+        if op_id in self.running and self.running[op_id].get("state") == "running":
+            self._cancel.add(op_id)
+            return True
+        return False
+
+    def _check_cancel(self, ctx: dict) -> None:
+        if (ctx.get("op_id") or ctx["old"]) in self._cancel:
+            raise MigrationError("abgebrochen")
 
     # ── Ziel und Quelle beschreiben ───────────────────────────────────────────
     def _target(self, target: dict) -> dict:
@@ -219,6 +235,8 @@ class Migration:
         failed = None
         try:
             for step in order:
+                if not failed and (op or ctx["old"]) in self._cancel:
+                    failed = "abgebrochen"
                 if failed:
                     self.m.emit_op(op, step, "error", f"übersprungen – {failed}")
                     continue
@@ -231,12 +249,14 @@ class Migration:
                     _LOGGER.warning("Gerätewechsel %s → %s, Schritt %s: %s", ctx["old"], ctx["new"], step, err)
                     self.m.emit_op(op, step, "error", str(err))
                     ctx["log"].append({"step": step, "ok": False, "note": str(err)})
-                    if step in CORE:
-                        failed = f"»{STEPS[step]}« fehlgeschlagen, altes Gerät bleibt unverändert"
+                    if step in CORE or str(err) == "abgebrochen":
+                        failed = "abgebrochen" if str(err) == "abgebrochen" else \
+                            f"»{STEPS[step]}« fehlgeschlagen, altes Gerät bleibt unverändert"
         finally:
             for mac in (ctx["old"], ctx["new"]):
                 self.m.busy.pop(mac, None)
             self.running.get(op or ctx["old"], {}).update(state="done" if not failed else "failed", log=ctx["log"])
+            self._cancel.discard(op or ctx["old"])
             self.m._save()
             self.m.emit({"kind": "progress", "busy": dict(self.m.busy)})
             self.m.emit({"kind": "changed"})
@@ -275,13 +295,15 @@ class Migration:
             res = await self.m.reset.add_to_ha(new, restore=False)
             if res.get("need_password"):
                 raise MigrationError("Das neue Gerät hat ein Gerätepasswort – bitte zuerst über »In HA einrichten« hinzufügen")
-        await self._wait_ready(new)
+        await self._wait_ready(new, ctx)
         return None
 
-    async def _wait_ready(self, mac: str) -> dict:
+    async def _wait_ready(self, mac: str, ctx: dict | None = None) -> dict:
         deadline = time.monotonic() + WAIT_HA
         asked = False
         while time.monotonic() < deadline:
+            if ctx is not None:
+                self._check_cancel(ctx)
             dev = self.m.collect_one(mac)
             if dev and dev.get("host") and dev.get("ha") and (dev.get("shelly") or {}).get("config"):
                 return dev
@@ -291,33 +313,105 @@ class Migration:
             await asyncio.sleep(3)
         raise MigrationError("Neues Gerät ist nicht bereit (nicht in HA oder nicht erreichbar)")
 
-    async def _firmware(self, ctx: dict) -> str | None:
-        """Neueste stabile Firmware aufs neue Gerät, bevor Einstellungen verglichen werden."""
-        new = ctx["new"]
-        target, last_err = None, None
+    def _update_entity(self, mac: str) -> str | None:
+        """Firmware-Update-Entität der Shelly-Integration (liefert Fortschritt in Prozent, wenn das Gerät ihn meldet)."""
+        entry = _entry(self.hass, mac)
+        if entry is None:
+            return None
+        ents = [e for e in er.async_entries_for_config_entry(er.async_get(self.hass), entry.entry_id) if e.domain == "update"]
+        best = next((e for e in ents if (e.unique_id or "").endswith("fwupdate")), ents[0] if ents else None)
+        return best.entity_id if best else None
+
+    async def _find_update(self, ctx: dict, label: str) -> str | None:
+        """Aktiv nach Updates suchen, mehrfach – frisch eingerichtete oder gerade neu gestartete Geräte brauchen etwas."""
+        last_err = None
         for attempt in range(FW_CHECKS):
+            self._check_cancel(ctx)
+            self.m.emit_op(ctx["op_id"], "firmware", "running", f"{label}: suche nach Firmware ({attempt + 1}/{FW_CHECKS}) …")
             try:
-                res = await self._rpc(new, "Shelly.CheckForUpdate") or {}
+                res = await self._rpc(ctx["new"], "Shelly.CheckForUpdate") or {}
                 target = (res.get("stable") or {}).get("version")
-                last_err = None
                 if target:
-                    break
+                    return target
+                last_err = None
             except (client.ShellyError, MigrationError) as err:
                 last_err = err
             if attempt < FW_CHECKS - 1:
                 await asyncio.sleep(FW_CHECK_GAP)
-        if not target:
-            return f"keine neuere Firmware gefunden{f' ({last_err})' if last_err else ''}"
-        res = {"state": "queued"}
-        job = {"id": f"migrate-{new}", "ts": time.time(), "kind": "firmware", "label": "Gerätewechsel: Firmware",
-               "state": "running", "options": {"stage": "stable", "keep_state": False}, "devices": {new: res}}
-        await self.m.firmware._update_one(job, new, res, job["options"])
-        if res["state"] == "done":
-            await self._wait_ready(new)
-            return f"{res.get('old')} → {res.get('new')}"
-        if res["state"] == "skipped":
-            return "bereits aktuell"
-        raise MigrationError(res.get("error") or "Update fehlgeschlagen – Übertragung läuft mit der bisherigen Firmware weiter")
+        if last_err:
+            ctx["fw_note"] = str(last_err)
+        return None
+
+    async def _run_update(self, ctx: dict, label: str, cur: str, target: str) -> str | None:
+        """Update anstoßen und beobachten. → neue Version, oder None wenn es nicht startet."""
+        new = ctx["new"]
+        dev = self.m.collect_one(new) or {}
+        host, port = dev.get("host"), dev.get("port")
+        ent = self._update_entity(new)
+        try:
+            await self._rpc(new, "Shelly.Update", {"stage": "stable"})
+        except client.ShellyError as err:
+            if "nicht erreichbar" not in str(err):  # Antwort kommt bei manchen Geräten erst nach dem Download
+                raise MigrationError(f"Update abgelehnt: {err}") from err
+        t0 = time.monotonic()
+        active = False
+        last_pct = None
+        while time.monotonic() - t0 < FW_ROUND_TIMEOUT:
+            self._check_cancel(ctx)
+            st = self.hass.states.get(ent) if ent else None
+            attrs = st.attributes if st else {}
+            pct = attrs.get("update_percentage")
+            if pct is None and isinstance(attrs.get("in_progress"), (int, float)) and not isinstance(attrs.get("in_progress"), bool):
+                pct = attrs.get("in_progress")  # ältere HA-Versionen
+            data = await client.probe(self.m.session, host, port) if host else None
+            ver = (data or {}).get("ver")
+            if ver and ver != cur:
+                return ver
+            if data is None or attrs.get("in_progress") or pct is not None:
+                active = True
+            if pct is not None:
+                last_pct = pct
+            elapsed = int(time.monotonic() - t0)
+            phase = ("Neustart, warte auf das Gerät" if data is None else
+                     f"lädt {int(pct)} %" if pct is not None else
+                     "läuft" if attrs.get("in_progress") else
+                     f"lädt{f' (zuletzt {int(last_pct)} %)' if last_pct is not None else ''}" if active else "warte auf den Start")
+            self.m.emit_op(ctx["op_id"], "firmware", "running",
+                           f"{label}: {cur} → {target} · {phase} · {elapsed // 60}:{elapsed % 60:02d}")
+            if not active and elapsed > FW_STALL:
+                return None
+            await asyncio.sleep(FW_POLL)
+        raise MigrationError(f"{label}: keine neue Version nach {FW_ROUND_TIMEOUT // 60} Minuten")
+
+    async def _firmware(self, ctx: dict) -> str | None:
+        """Neueste stabile Firmware aufs neue Gerät, bevor Einstellungen verglichen werden – auch über Zwischenversionen."""
+        new = ctx["new"]
+        cur = ((await self._rpc(new, "Shelly.GetDeviceInfo")) or {}).get("ver") or "?"
+        path = [cur]
+        for rnd in range(1, FW_ROUNDS + 1):
+            label = f"Update {rnd}"
+            target = await self._find_update(ctx, label)
+            if not target:
+                break
+            ver = await self._run_update(ctx, label, cur, target)
+            if ver is None:
+                # Gerät hat weder geladen noch neu gestartet – einmal neu suchen und erneut anstoßen
+                self.m.emit_op(ctx["op_id"], "firmware", "running", f"{label}: startet nicht – zweiter Versuch …")
+                target = await self._find_update(ctx, label) or target
+                ver = await self._run_update(ctx, label, cur, target)
+            if ver is None:
+                raise MigrationError(f"{' → '.join(path)}: Update auf {target} startet nicht (nach {FW_STALL // 60} Minuten weder "
+                                     "Download noch Neustart) – Übertragung läuft mit dieser Firmware weiter")
+            path.append(ver)
+            cur = ver
+            ctx.pop("new_cfg", None)
+            self.m.emit_op(ctx["op_id"], "firmware", "running", f"{' → '.join(path)} · warte, bis HA das Gerät wieder verbunden hat …")
+            await self._wait_ready(new, ctx)
+        else:
+            return f"{' → '.join(path)} (nach {FW_ROUNDS} Updates aufgehört)"
+        if len(path) == 1:
+            return f"{cur} ist aktuell" + (f" ({ctx['fw_note']})" if ctx.get("fw_note") else "")
+        return " → ".join(path)
 
     def _old_cfg(self, ctx: dict) -> dict:
         return (ctx["backup"] or {}).get("config") or {}

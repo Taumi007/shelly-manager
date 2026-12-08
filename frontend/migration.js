@@ -131,7 +131,13 @@ export async function migrationDialog(panel, opts = {}) {
     const steps = p.steps.filter((s) => s.available && (s.fixed || sel.has(s.id)));
     const prog = progressList(panel, steps.map((s) => ({ id: s.id, label: s.label })));
     dlg.setBody(h("div", {}, h("p", { class: "small muted" }, `${p.old.name} → ${p.new.name ?? p.new.mac}`), prog.el));
-    dlg.setActions([{ label: "Im Hintergrund weiterlaufen lassen" }]);
+    const cancel = { label: "Abbrechen", danger: true, onclick: async () => {
+      try {
+        await panel.hass.callWS({ type: "shelly_manager/migrate/cancel", op_id: opId });
+        panel.toast("Wird abgebrochen – der laufende Schritt hört an der nächsten sicheren Stelle auf.");
+      } catch (err) { panel.toast(errText(err), "error"); }
+    } };
+    dlg.setActions([cancel, { label: "Im Hintergrund weiterlaufen lassen" }]);
     let done = 0;
     let bad = 0;
     const off = panel.onOp(opId, (ev) => {
