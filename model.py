@@ -692,7 +692,7 @@ def build_row(dev: dict, areas_by_id: dict[str, str]) -> dict:
         "outages_24h": (dev.get("history") or {}).get("outages_24h"),
         "offline_since": (dev.get("history") or {}).get("offline_since"),
         "unifi": dev.get("unifi"),
-        "backup_name": dev.get("backup_name"),
+        "backup_name": dev.get("backup_name"), "backup_count": dev.get("backup_count", 0),
         "fallback": dev.get("fallback"),
         "wifi_status": _get(status, "wifi", "status"),
         "eco": _get(config, "sys", "device", "eco_mode"),

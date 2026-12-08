@@ -26,6 +26,8 @@ from .presets import Presets
 from .reset import Reset
 from .refs import Refs
 from .virtual import Virtual
+from .backups import Backups
+from .migration import Migration
 from .websocket import async_register_commands
 
 _LOGGER = logging.getLogger(__name__)
@@ -54,7 +56,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ShellyManagerConfigEntry
     manager.provision = Provisioner(manager)
     manager.fallback = Fallback(manager)
     manager.presets = Presets(manager)
+    manager.backups = Backups(manager)
     manager.reset = Reset(manager)
+    manager.migration = Migration(manager)
     manager.refs = Refs(hass)
     manager.virtual = Virtual(manager)
     entry.runtime_data = manager

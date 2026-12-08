@@ -1,6 +1,7 @@
 // Einrichtungs-Assistent: Gerätename → Kanäle → Grundeinstellungen → Zusammenfassung
 import { jobView } from "./batch.js";
 import { entityDialog, modal } from "./dialogs.js";
+import { migrationDialog } from "./migration.js";
 import { MDI, h, icon, spinner } from "./util.js";
 
 const loading = (text) => h("p", { class: "row muted" }, spinner(16), text);
@@ -161,6 +162,10 @@ export async function wizardDialog(panel, mac, opts = {}) {
     dlg.setBody(h("div", {},
       h("div", { class: "wzsteps" }, steps.map((s, i) => h("span", { class: `wzstep${i === step ? " on" : i < step ? " done" : ""}` }, `${i + 1}. ${s.title}`))),
       step === 0 ? backupBox() : null,
+      step === 0 && !restored ? h("div", { class: "small row wrap", style: { marginBottom: "10px" } },
+        h("span", { class: "grow muted" }, "Ersetzt dieses Gerät ein bestehendes? Dann Namen, Einstellungen, Scripts und Entity-IDs vom alten übernehmen."),
+        h("button", { class: "btn", style: { height: "26px" }, onclick: () => { dlg.close(); migrationDialog(panel, { target: { mac } }); } },
+          icon(MDI.restore, 14), "Altes Gerät wählen …")) : null,
       cur.render()));
     const last = step === steps.length - 1;
     dlg.setActions([

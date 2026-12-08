@@ -13,6 +13,8 @@ Custom Integration mit eigenem Panel (»Shellys«) zum lokalen Verwalten vieler 
 - **Zurücksetzen und entfernen**: Werksreset, HA-Eintrag, UniFi-Client und IP-Reservierung, optional Verlauf/Statistiken
 - **UniFi**: Client-Aliasse, feste IPs aus einem frei wählbaren Bereich, Aufräumen alter Reservierungen, Funkdiagnose
 - **Fallback-Modus** für Taster (i4 & Co.): schaltet Hue, andere Shellys oder den eigenen Ausgang direkt, wenn Home Assistant nicht erreichbar ist (WebSocket- und Herzschlag-Überwachung, Szenen per Klick-Geste)
+- **Sicherungen** (Tab »Sicherungen«): mehrere Stände je Gerät mit Gerätekonfiguration, Scripts, Webhooks, Zeitplänen, KVS und dem HA-Stand (Entity-IDs, Namen, Bereiche, Labels); ansehen, herunterladen, importieren
+- **Gerät ersetzen**: ein neues Gerät (auch anderes Modell, z. B. Plus Plug S → Plug M Gen3) übernimmt Namen, Einstellungen, Scripts, Entity-IDs samt Verlauf und Statistiken, Verweise auf Geräte-IDs, UniFi-Name und feste IP; das alte wird erst danach entfernt und zurückgesetzt
 - **Virtuelle Geräte** (Tab »Virtuell«): mehrere Shellys zu einer Funktion verbinden, die als Script lokal auf einem Shelly läuft – auch ohne Home Assistant. Assistent mit Prüfung (Erreichbarkeit, Gerätepasswort, fremde Scripts, feste IP über UniFi), Webhook-Einrichtung am Sensor und HA-Entitäten. Typen:
   - *Master/Slave-Steckdosen*: Leistung am Master schaltet weitere Ausgänge mit (Schwellen, Verzögerungen)
   - *Lichtgruppe*: Leitkanal schaltet Mitglieder mit – ein/aus, nur aus oder nur ein, wahlweise nur vom Wandschalter

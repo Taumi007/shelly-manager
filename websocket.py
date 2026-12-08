@@ -955,6 +955,105 @@ async def ws_virtual_diag(hass: HomeAssistant, connection, msg) -> None:
     await _vd_call(connection, msg, m.virtual.diag(msg["vd_id"]))
 
 
+# ── Sicherungen ───────────────────────────────────────────────────────────────
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "shelly_manager/backups/list"})
+@callback
+def ws_backups_list(hass: HomeAssistant, connection, msg) -> None:
+    if (m := _manager(hass, connection, msg)) is None:
+        return
+    connection.send_result(msg["id"], {"backups": m.backups.list()})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "shelly_manager/backups/get", vol.Required("backup_id"): str})
+@callback
+def ws_backups_get(hass: HomeAssistant, connection, msg) -> None:
+    if (m := _manager(hass, connection, msg)) is None:
+        return
+    b = m.backups.get(msg["backup_id"])
+    if b is None:
+        connection.send_error(msg["id"], "not_found", "Sicherung nicht gefunden")
+        return
+    connection.send_result(msg["id"], {"backup": b, "summary": m.backups.summary(b)})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "shelly_manager/backups/create", vol.Required("macs"): [str],
+                                  vol.Optional("note"): vol.Any(None, str), vol.Optional("op_id"): str})
+@websocket_api.async_response
+async def ws_backups_create(hass: HomeAssistant, connection, msg) -> None:
+    if (m := _manager(hass, connection, msg)) is None:
+        return
+    out = []
+    for mac in msg["macs"]:
+        m.emit_op(msg.get("op_id"), mac, "running")
+        try:
+            res = await m.backups.create(mac, "manual", msg.get("note"))
+            out.append(res)
+            m.emit_op(msg.get("op_id"), mac, "done", (m.backups.get(res["id"]) or {}).get("warning"))
+        except Exception as err:  # noqa: BLE001 – Ergebnis pro Gerät
+            m.emit_op(msg.get("op_id"), mac, "error", str(err))
+    connection.send_result(msg["id"], {"created": out})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "shelly_manager/backups/delete", vol.Required("backup_id"): str})
+@callback
+def ws_backups_delete(hass: HomeAssistant, connection, msg) -> None:
+    if (m := _manager(hass, connection, msg)) is None:
+        return
+    connection.send_result(msg["id"], {"deleted": m.backups.delete(msg["backup_id"])})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "shelly_manager/backups/import", vol.Required("data"): dict})
+@callback
+def ws_backups_import(hass: HomeAssistant, connection, msg) -> None:
+    if (m := _manager(hass, connection, msg)) is None:
+        return
+    try:
+        connection.send_result(msg["id"], m.backups.import_(msg["data"]))
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid", str(err))
+
+
+# ── Gerätewechsel ─────────────────────────────────────────────────────────────
+MIG_SOURCE = vol.Schema({vol.Exclusive("mac", "src"): str, vol.Exclusive("backup_id", "src"): str})
+MIG_TARGET = vol.Schema({vol.Exclusive("mac", "tgt"): str, vol.Exclusive("flow_id", "tgt"): str})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "shelly_manager/migrate/preview",
+                                  vol.Required("source"): MIG_SOURCE, vol.Required("target"): MIG_TARGET})
+@websocket_api.async_response
+async def ws_migrate_preview(hass: HomeAssistant, connection, msg) -> None:
+    if (m := _manager(hass, connection, msg)) is None:
+        return
+    from .migration import MigrationError
+    try:
+        connection.send_result(msg["id"], await m.migration.preview(msg["source"], msg["target"]))
+    except MigrationError as err:
+        connection.send_error(msg["id"], "migrate", str(err))
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "shelly_manager/migrate/start",
+                                  vol.Required("source"): MIG_SOURCE, vol.Required("target"): MIG_TARGET,
+                                  vol.Required("steps"): [str], vol.Optional("op_id"): str})
+@callback
+def ws_migrate_start(hass: HomeAssistant, connection, msg) -> None:
+    if (m := _manager(hass, connection, msg)) is None:
+        return
+    from .migration import MigrationError
+    try:
+        order = m.migration.start(msg["source"], msg["target"], msg["steps"], msg.get("op_id"))
+    except MigrationError as err:
+        connection.send_error(msg["id"], "migrate", str(err))
+        return
+    connection.send_result(msg["id"], {"steps": order})
+
+
 @callback
 def async_register_commands(hass: HomeAssistant) -> None:
     for cmd in (ws_get, ws_device, ws_refresh, ws_scan, ws_subscribe, ws_names_preview, ws_names_apply, ws_input_set,
@@ -967,5 +1066,7 @@ def async_register_commands(hass: HomeAssistant) -> None:
                 ws_reset_preview, ws_reset_start, ws_reset_backup, ws_reset_backup_delete, ws_found_forget, ws_found_add, ws_names_everywhere, ws_provision_auto,
                 ws_refs_scan, ws_refs_count, ws_refs_apply, ws_refs_backups, ws_refs_undo, ws_refs_orphans,
                 ws_virtual_list, ws_virtual_sources, ws_virtual_check, ws_virtual_fix_ip, ws_virtual_save,
-                ws_virtual_deploy, ws_virtual_sensor, ws_virtual_remove, ws_virtual_state, ws_virtual_diag):
+                ws_virtual_deploy, ws_virtual_sensor, ws_virtual_remove, ws_virtual_state, ws_virtual_diag,
+                ws_backups_list, ws_backups_get, ws_backups_create, ws_backups_delete, ws_backups_import,
+                ws_migrate_preview, ws_migrate_start):
         websocket_api.async_register_command(hass, cmd)

@@ -22,7 +22,6 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 SHELLY = "shelly"
 GONE_TIMEOUT = 30      # s: so lange warten, bis das Gerät nach dem Werksreset vom Netz verschwindet
-BACKUP_KEEP = 20       # so viele Sicherungen aufheben
 
 STEP_LABELS = {
     "backup": "Konfiguration sichern",
@@ -41,7 +40,6 @@ class Reset:
     def __init__(self, manager: Manager) -> None:
         self.m = manager
         self.hass = manager.hass
-        manager.data.setdefault("reset_backups", {})
 
     def _entry(self, mac: str):
         for entry in self.hass.config_entries.async_entries(SHELLY):
@@ -140,24 +138,8 @@ class Reset:
                                 password=self.m.password_for(dev["mac"]))
 
     async def _backup(self, mac: str, dev: dict) -> str | None:
-        cache = self.m.data["cache"].get(mac) or {}
-        backup = {"ts": time.time(), "host": dev.get("host"), "model": dev.get("model"),
-                  "info": cache.get("info"), "config": cache.get("config"),
-                  "ha": (dev.get("ha") or {}), "unifi": self.m.unifi.lookup(mac),
-                  "fallback": (self.m.data.get("fallback") or {}).get(mac)}
-        note = None
-        if dev.get("host") and not dev.get("sleeping"):
-            try:
-                backup["config"] = await self._call(dev, "Shelly.GetConfig")
-                backup["info"] = await self._call(dev, "Shelly.GetDeviceInfo")
-            except client.ShellyError as err:
-                note = f"nur zwischengespeicherte Konfiguration ({err})"
-        store = self.m.data["reset_backups"]
-        store[mac] = backup
-        for old in sorted(store, key=lambda k: store[k].get("ts", 0))[:-BACKUP_KEEP]:
-            del store[old]
-        self.m._save()
-        return note
+        res = await self.m.backups.create(mac, "reset")
+        return (self.m.backups.get(res["id"]) or {}).get("warning")
 
     async def _factory(self, mac: str, dev: dict) -> str | None:
         await self._call(dev, "Shelly.FactoryReset")
@@ -290,7 +272,7 @@ class Reset:
         return ", ".join(done) or "aus der Liste entfernt"
 
     def backup(self, mac: str) -> dict | None:
-        return self.m.data["reset_backups"].get(mac)
+        return self.m.backups.latest(mac)
 
     # ── Sicherung bei Wiederfund ──────────────────────────────────────────────
     def summary(self, mac: str) -> dict | None:
@@ -327,7 +309,7 @@ class Reset:
             shown.remove(mac)
 
     def delete_backup(self, mac: str) -> None:
-        self.m.data["reset_backups"].pop(mac, None)
+        self.m.backups.delete_mac(mac)
         self.m.data.setdefault("restore_pending", {}).pop(mac, None)
         self._dismiss(mac)
         self.m._save()

@@ -84,6 +84,8 @@ class Manager:
         self.reset = None  # reset.Reset
         self.refs = None  # refs.Refs
         self.virtual = None  # virtual.Virtual
+        self.backups = None  # backups.Backups
+        self.migration = None  # migration.Migration
         self._unifi_probed: dict[str, float] = {}
         self._live_since: dict[str, tuple[int, float]] = {}  # mac → (Geräteobjekt der Shelly-Integration, seit wann)
 
@@ -177,7 +179,8 @@ class Manager:
     def _with_history(self, dev: dict) -> dict:
         dev["history"] = monitor.summary(self.history, dev["mac"], time.time())
         dev["unifi"] = self.unifi.lookup(dev["mac"])
-        bk = (self.data.get("reset_backups") or {}).get(dev["mac"]) or {}
+        bk = (self.backups.latest(dev["mac"]) if self.backups else None) or {}
+        dev["backup_count"] = len(self.backups.for_mac(dev["mac"])) if self.backups else 0
         dev["backup_name"] = (((bk.get("config") or {}).get("sys") or {}).get("device") or {}).get("name") or (bk.get("ha") or {}).get("entry_title")
         fb = (self.data.get("fallback") or {}).get(dev["mac"]) or {}
         dev["fallback"] = {"enabled": bool(fb.get("enabled") and fb.get("script_id") is not None), "always": bool(fb.get("always")),

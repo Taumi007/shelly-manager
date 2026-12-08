@@ -9,6 +9,8 @@ import { unifiDialog } from "./unifi.js";
 import { fallbackDialog } from "./fallback.js";
 import { presetsView } from "./presets.js";
 import { virtualView } from "./virtual.js";
+import { backupsView, createDialog as backupDialog } from "./backups.js";
+import { migrationDialog } from "./migration.js";
 import { resetDialog } from "./reset.js";
 import { orphansDialog, refsManualDialog } from "./refs.js";
 import { addToHaDialog, modal, rebootDialog, renameItemDialog } from "./dialogs.js";
@@ -29,7 +31,7 @@ function migrateIconCols(saved) {
   const icons = (preset?.columns ?? DEFAULT_COLUMNS).filter((k) => k.startsWith("st_"));
   return [...icons, ...saved.columns.filter((k) => !k.startsWith("st_"))];
 }
-const TABS = [["devices", "Geräte"], ["problems", "Probleme"], ["virtual", "Virtuell"], ["presets", "Vorgaben"]];
+const TABS = [["devices", "Geräte"], ["problems", "Probleme"], ["virtual", "Virtuell"], ["backups", "Sicherungen"], ["presets", "Vorgaben"]];
 const SEARCH_FIELDS = ["name", "shelly_name", "ha_name", "area", "model", "model_id", "host", "mac", "fw", "ssid"];
 
 class ShellyManagerPanel extends HTMLElement {
@@ -462,6 +464,16 @@ class ShellyManagerPanel extends HTMLElement {
       return;
     }
     this._virtualEl = null;
+    if (this.tab === "backups") {
+      this.toolbar.hidden = true;
+      if (this.newCard) this.newCard.hidden = true;
+      if (!this._backupsEl || this.main.firstChild !== this._backupsEl) {
+        this._backupsEl = backupsView(this);
+        this.main.replaceChildren(this._backupsEl);
+      }
+      return;
+    }
+    this._backupsEl = null;
     if (this.tab === "problems") {
       this.toolbar.hidden = true;
       if (this.newCard) this.newCard.hidden = true;
@@ -527,6 +539,9 @@ class ShellyManagerPanel extends HTMLElement {
           ["connecting", "scanning", "sending", "joining", "restoring"].includes(c.state) ? null
             : h("button", { class: "btn", style: { height: "28px" }, onclick: () => this.provisionDialog(c) }, icon(MDI.wifi, 14), c.backup ? "Neu einrichten …" : "Ins WLAN bringen …"),
           ["connecting", "scanning", "sending", "joining", "restoring"].includes(c.state) ? null
+            : h("button", { class: "btn", style: { height: "28px" }, title: "Altes Gerät wählen: Namen, Einstellungen und Entity-IDs übernehmen",
+              onclick: () => migrationDialog(this, { target: { flow_id: c.flow_id } }) }, icon(MDI.restore, 14), "Ersetzt altes Gerät …"),
+          ["connecting", "scanning", "sending", "joining", "restoring"].includes(c.state) ? null
             : h("button", { class: "icon-btn", title: "Aus der Liste entfernen", "aria-label": "Entfernen", onclick: () => this.forgetFound(c.mac, c.name) }, icon(MDI.close, 16)),
           c.backup && !["connecting", "scanning", "sending", "joining", "restoring"].includes(c.state) ? h("div", { class: "newbackup small" },
             icon(MDI.restore, 14), h("span", { class: "grow" }, `Sicherung vom ${new Date(c.backup.ts * 1000).toLocaleString()} vorhanden (»${c.backup.name ?? "ohne Namen"}«)`),
@@ -539,11 +554,14 @@ class ShellyManagerPanel extends HTMLElement {
             h("span", { class: "small muted" }, !r.in_ha ? " · nicht in Home Assistant" : " · nur Standardname")),
           !r.in_ha && r.host ? h("button", { class: "btn primary", style: { height: "28px" }, onclick: () => addToHaDialog(this, r) }, icon(MDI.ha, 14), "In HA einrichten …")
             : r.in_ha ? h("button", { class: "btn primary", style: { height: "28px" }, onclick: () => wizardDialog(this, r.mac) }, "Einrichten …") : null,
+          r.host || r.in_ha ? h("button", { class: "btn", style: { height: "28px" }, onclick: () => migrationDialog(this, { target: { mac: r.mac } }) },
+            icon(MDI.restore, 14), "Ersetzt altes Gerät …") : null,
           !r.in_ha ? h("button", { class: "icon-btn", title: "Aus der Liste entfernen", "aria-label": "Entfernen", onclick: () => this.forgetFound(r.mac, r.name) }, icon(MDI.close, 16)) : null))) : null,
       fresh.length ? h("div", { class: "newsec" }, h("div", { class: "newhead" }, icon(MDI.tag, 16), `Neu eingerichtet – noch nicht fertig konfiguriert (${fresh.length})`),
         fresh.map(({ mac, r }) => h("div", { class: "newitem" },
           h("span", { class: "grow" }, r.name, h("span", { class: "muted small" }, ` · ${r.model ?? ""}${r.host ? ` · ${r.host}` : ""}`)),
           h("button", { class: "btn primary", style: { height: "28px" }, onclick: () => wizardDialog(this, mac) }, "Einrichten …"),
+          h("button", { class: "btn", style: { height: "28px" }, onclick: () => migrationDialog(this, { target: { mac } }) }, icon(MDI.restore, 14), "Ersetzt altes Gerät …"),
           h("button", { class: "btn", style: { height: "28px" }, onclick: async () => { await this.hass.callWS({ type: "shelly_manager/new/dismiss", mac }); } }, "Ausblenden")))) : null,
     ].filter(Boolean));
   }
@@ -741,6 +759,13 @@ class ShellyManagerPanel extends HTMLElement {
       !r.in_ha && r.host && r.gen !== 1 ? this.item("In Home Assistant einrichten …", MDI.ha, () => addToHaDialog(this, r),
         { sub: r.backup_name ? `mit Sicherung »${r.backup_name}«` : "über die Shelly-Integration" }) : null,
       !r.in_ha ? this.item("Aus der Liste entfernen …", MDI.close, () => this.forgetFound(r.mac, r.name), { sub: "Fund verwerfen oder dauerhaft ignorieren" }) : null,
+      h("div", { class: "sep" }),
+      r.gen !== 1 && (r.host || r.in_ha) ? this.item("Sicherung erstellen …", MDI.restore, () => backupDialog(this, [r.mac], () => this.load()),
+        { sub: r.backup_count ? `${r.backup_count} vorhanden – im Tab »Sicherungen«` : "Konfiguration, Scripts und HA-Stand" }) : null,
+      r.in_ha && r.gen !== 1 ? this.item("Durch neues Gerät ersetzen …", MDI.restore, () => migrationDialog(this, { source: { mac: r.mac } }),
+        { sub: "Namen, Einstellungen und Entity-IDs übernehmen" }) : null,
+      !r.in_ha || this.newDevices?.[r.mac] ? this.item("Ersetzt ein altes Gerät …", MDI.restore, () => migrationDialog(this, { target: { mac: r.mac } }),
+        { sub: "Altes Gerät wählen und alles übernehmen" }) : null,
       this.item("Zurücksetzen und entfernen …", MDI.restore, () => resetDialog(this, r.mac),
         { sub: "Werksreset, aus HA und UniFi entfernen" }),
     ];
