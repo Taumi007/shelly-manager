@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 WAIT_HA = 180        # s: so lange auf das neue Gerät in HA warten
 WAIT_BACK = 120      # s: so lange nach einem Neustart auf das Gerät warten
+WAIT_UNIFI = 180     # s: so lange warten, bis der Controller das neue Gerät als Client kennt
 FW_CHECKS = 4        # so oft nach Updates suchen – frisch eingerichtete Geräte finden sie oft erst nach einer Weile
 FW_CHECK_GAP = 15    # s zwischen zwei Suchen
 FW_ROUNDS = 5        # höchstens so viele Updates nacheinander (manche Geräte müssen über Zwischenversionen)
@@ -51,6 +52,7 @@ STEPS = {
     "unifi": "UniFi: Name und feste IP übernehmen",
     "manager": "Fallback-Modus und virtuelle Geräte umstellen",
     "reboot": "Neues Gerät neu starten (falls nötig)",
+    "cleanup": "Altes Gerät im Shelly Manager aufräumen",
 }
 CORE = ("backup", "couple", "names", "settings")  # schlägt einer fehl, wird nichts entfernt
 
@@ -177,6 +179,8 @@ class Migration:
             {"id": "manager", "default": bool(fb or vds), "available": bool(fb or vds),
              "note": ", ".join(filter(None, ["Fallback-Modus" if fb else None, *vds])) or None},
             {"id": "reboot", "default": True},
+            {"id": "cleanup", "default": True, "fixed": True,
+             "note": "Katalog, Zwischenspeicher und Verlauf des alten Geräts – Sicherungen bleiben erhalten"},
         ]
         for s in steps:
             s.setdefault("available", True)
@@ -210,7 +214,7 @@ class Migration:
 
     # ── Ausführen ─────────────────────────────────────────────────────────────
     def start(self, source: dict, target: dict, steps: list[str], op_id: str | None) -> list[str]:
-        order = [s for s in STEPS if s in set(steps) | {"backup", "names"}]
+        order = [s for s in STEPS if s in set(steps) | {"backup", "names", "cleanup"}]
         tgt = self._target(target)
         if tgt["state"] != "ha" and "couple" not in order:
             order.insert(1, "couple")
@@ -612,8 +616,15 @@ class Migration:
             note = await self.m.unifi.forget(ctx["old"])
             notes.append(f"alter Eintrag: {note or 'entfernt'}")
         new_u = self.m.unifi.lookup(new)
+        deadline = time.monotonic() + WAIT_UNIFI
+        while (not new_u or not new_u.get("found") or not new_u.get("id")) and time.monotonic() < deadline:
+            # Frisch verbundene Geräte meldet der Controller erst nach einer Weile
+            self._check_cancel(ctx)
+            self.m.emit_op(ctx["op_id"], "unifi", "running", "warte, bis UniFi das neue Gerät kennt …")
+            await asyncio.sleep(10)
+            new_u = self.m.unifi.lookup(new)
         if not new_u or not new_u.get("found") or not new_u.get("id"):
-            notes.append("neues Gerät in UniFi noch nicht bekannt – Name später über »UniFi abgleichen«")
+            notes.append(f"neues Gerät nach {WAIT_UNIFI // 60} Minuten in UniFi noch nicht bekannt – Name später über »UniFi abgleichen«")
             return " · ".join(notes)
         rows = [r for r in self.m.rows() if r["mac"] == new]
         ops, _ = self.m.unifi.plan(rows, ["names"], self.m.fixed_range)
@@ -665,13 +676,34 @@ class Migration:
                         done.append(f"{vd['name']}: {err}")
                         continue
                     done.append(vd["name"])
-        for key in ("discovered", "cache", "new_devices"):
-            (self.m.data.get(key) or {}).pop(old, None)
-        known = self.m.data.get("known_macs")
-        if isinstance(known, list) and new not in known:
-            known.append(new)
         self.m._save()
         return ", ".join(done) or "nichts umzustellen"
+
+    async def _cleanup(self, ctx: dict) -> str | None:
+        """Altes Gerät aus Katalog, Zwischenspeicher und Verlauf nehmen (sonst »Name doppelt vergeben«).
+
+        Ein noch laufender Einrichtungs-Fund (z. B. nach dem Werksreset per Bluetooth) bleibt bestehen –
+        das zurückgesetzte Gerät soll sich als neues Gerät wieder einrichten lassen.
+        """
+        old, new = ctx["old"], ctx["new"]
+        if not old or _entry(self.hass, old) is not None:
+            return "altes Gerät ist noch in HA – nichts aufgeräumt"
+        gone = []
+        for key in ("discovered", "cache", "new_devices"):
+            if (self.m.data.get(key) or {}).pop(old, None) is not None:
+                gone.append(key)
+        if (self.m.history.get("devices") or {}).pop(old, None) is not None:
+            gone.append("Verlauf")
+        known = self.m.data.get("known_macs")
+        if isinstance(known, list):
+            if old in known:
+                known.remove(old)  # meldet es sich wieder, erscheint es als neues Gerät
+            if new not in known:
+                known.append(new)
+        self.m.provision.dismiss(new)
+        self.m._save()
+        self.m.emit({"kind": "changed"})
+        return f"entfernt: {', '.join(gone)}" if gone else "nichts übrig"
 
     async def _reboot(self, ctx: dict) -> str | None:
         new = ctx["new"]
