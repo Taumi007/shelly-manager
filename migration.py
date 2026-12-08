@@ -28,12 +28,15 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 WAIT_HA = 180        # s: so lange auf das neue Gerät in HA warten
 WAIT_BACK = 120      # s: so lange nach einem Neustart auf das Gerät warten
+FW_CHECKS = 4        # so oft nach Updates suchen – frisch eingerichtete Geräte finden sie oft erst nach einer Weile
+FW_CHECK_GAP = 15    # s zwischen zwei Suchen
 CHUNK = 1000
 MANAGED_SCRIPTS = ("shelly-manager-", "shm-vd-")
 
 STEPS = {
     "backup": "Sicherung des alten Geräts",
     "couple": "Neues Gerät koppeln und in Home Assistant einrichten",
+    "firmware": "Firmware des neuen Geräts aktualisieren",
     "names": "Gerät, Kanäle und Eingänge benennen",
     "settings": "Einstellungen übernehmen",
     "scripts": "Scripts, Webhooks, Zeitpläne und KVS übernehmen",
@@ -78,7 +81,10 @@ class Migration:
         if dev is None:
             raise MigrationError("Neues Gerät nicht gefunden")
         info = (dev.get("shelly") or {}).get("info") or {}
+        status = (dev.get("shelly") or {}).get("status") or {}
+        upd = ((status.get("sys") or {}).get("available_updates") or {}).get("stable") or {}
         return {"state": "ha" if _entry(self.hass, mac) else "network", "mac": mac, "host": dev.get("host"),
+                "fw": info.get("ver"), "fw_update": upd.get("version"),
                 "name": ((dev.get("ha") or {}).get("name_by_user") or (dev.get("ha") or {}).get("name") or info.get("name") or mac),
                 "model": dev.get("model") or info.get("model"), "app": info.get("app"),
                 "config": (dev.get("shelly") or {}).get("config")}
@@ -132,6 +138,10 @@ class Migration:
              "note": "vorhandene Sicherung" if src["backup"] else ("vom Gerät" if reachable else "zwischengespeicherte Konfiguration – Gerät nicht erreichbar")},
             {"id": "couple", "default": True, "fixed": True, "available": tgt["state"] != "ha",
              "note": {"bluetooth": "per Bluetooth ins WLAN, danach in HA", "network": "im Netz gefunden – wird in HA eingerichtet"}.get(tgt["state"])},
+            {"id": "firmware", "default": True,
+             "note": (f"{tgt.get('fw') or '?'} → {tgt['fw_update']}" if tgt.get("fw_update") else
+                      f"aktuell {tgt['fw']} – sucht vor dem Übertragen noch einmal nach Updates" if tgt.get("fw") else
+                      "sucht nach dem Koppeln nach Updates") + " · damit neue Einstellungen mit übertragen werden"},
             {"id": "names", "default": True, "fixed": True},
             {"id": "settings", "default": True},
             {"id": "scripts", "default": bool(src["backup"] and (user_scripts or extras.get("webhooks") or extras.get("schedules") or extras.get("kvs")))
@@ -160,7 +170,7 @@ class Migration:
                     "model": old_info.get("model") or b.get("model"), "app": old_info.get("app"), "in_ha": src["entry"] is not None,
                     "reachable": reachable, "backup_ts": (src["backup"] or {}).get("ts"),
                     "channels": migrate.channel_names(old_cfg)},
-            "new": {k: tgt.get(k) for k in ("mac", "name", "model", "app", "state", "host", "flow_id")},
+            "new": {k: tgt.get(k) for k in ("mac", "name", "model", "app", "state", "host", "flow_id", "fw", "fw_update")},
             "settings": patch, "entities": entities, "entity_count": len(regs), "steps": steps,
             "warnings": self._warnings(old_cfg, tgt.get("config")),
         }
@@ -280,6 +290,34 @@ class Migration:
                 asked = True
             await asyncio.sleep(3)
         raise MigrationError("Neues Gerät ist nicht bereit (nicht in HA oder nicht erreichbar)")
+
+    async def _firmware(self, ctx: dict) -> str | None:
+        """Neueste stabile Firmware aufs neue Gerät, bevor Einstellungen verglichen werden."""
+        new = ctx["new"]
+        target, last_err = None, None
+        for attempt in range(FW_CHECKS):
+            try:
+                res = await self._rpc(new, "Shelly.CheckForUpdate") or {}
+                target = (res.get("stable") or {}).get("version")
+                last_err = None
+                if target:
+                    break
+            except (client.ShellyError, MigrationError) as err:
+                last_err = err
+            if attempt < FW_CHECKS - 1:
+                await asyncio.sleep(FW_CHECK_GAP)
+        if not target:
+            return f"keine neuere Firmware gefunden{f' ({last_err})' if last_err else ''}"
+        res = {"state": "queued"}
+        job = {"id": f"migrate-{new}", "ts": time.time(), "kind": "firmware", "label": "Gerätewechsel: Firmware",
+               "state": "running", "options": {"stage": "stable", "keep_state": False}, "devices": {new: res}}
+        await self.m.firmware._update_one(job, new, res, job["options"])
+        if res["state"] == "done":
+            await self._wait_ready(new)
+            return f"{res.get('old')} → {res.get('new')}"
+        if res["state"] == "skipped":
+            return "bereits aktuell"
+        raise MigrationError(res.get("error") or "Update fehlgeschlagen – Übertragung läuft mit der bisherigen Firmware weiter")
 
     def _old_cfg(self, ctx: dict) -> dict:
         return (ctx["backup"] or {}).get("config") or {}

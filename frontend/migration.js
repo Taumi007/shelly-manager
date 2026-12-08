@@ -100,7 +100,8 @@ export async function migrationDialog(panel, opts = {}) {
         h("div", { class: "wzch" }, h("span", { class: "flabel" }, "Alt"), h("b", {}, p.old.name), h("span", { class: "small muted" },
           [p.old.model, p.old.mac, p.old.reachable ? "erreichbar" : "nicht erreichbar", p.old.backup_ts ? `Sicherung ${when(p.old.backup_ts)}` : null].filter(Boolean).join(" · "))),
         h("div", { class: "wzch" }, h("span", { class: "flabel" }, "Neu"), h("b", {}, p.new.name ?? p.new.mac), h("span", { class: "small muted" },
-          [p.new.model, p.new.mac, { bluetooth: "Bluetooth-Fund", network: "im Netz, noch nicht in HA", ha: "in HA" }[p.new.state]].filter(Boolean).join(" · ")))),
+          [p.new.model, p.new.mac, { bluetooth: "Bluetooth-Fund", network: "im Netz, noch nicht in HA", ha: "in HA" }[p.new.state],
+            p.new.fw ? `Firmware ${p.new.fw}${p.new.fw_update ? ` (Update ${p.new.fw_update})` : ""}` : null].filter(Boolean).join(" · ")))),
       ...(p.warnings ?? []).map((w) => h("p", { class: "small sev-warning" }, icon(MDI.alert, 14), " ", w)),
       p.settings ? h("details", {}, h("summary", {}, `Einstellungen: ${changes.reduce((n, c) => n + c.changes.length, 0)} Werte werden übernommen`
         + (p.settings.skipped.length ? `, ${p.settings.skipped.length} Bereiche gibt es am neuen Gerät nicht` : "")),
