@@ -19,7 +19,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
 from . import client, migrate
-from .backups import SUB_RE
+from .backups import SUB_RE, script_reliable
 from .const import SHELLY
 
 if TYPE_CHECKING:
@@ -471,6 +471,10 @@ class Migration:
             name = s.get("name") or "script"
             if name.startswith(MANAGED_SCRIPTS):
                 continue  # Fallback/virtuelle Geräte überträgt der Manager selbst
+            if not script_reliable(s):
+                errors.append(f"Script {name}: Code in der Sicherung unvollständig – bitte von Hand übertragen "
+                              "(neue Sicherung des alten Geräts anlegen, falls es noch läuft)")
+                continue
             try:
                 sid = existing.get(name)
                 if sid is None:

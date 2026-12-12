@@ -133,6 +133,19 @@ def test_no_duplicate_methods():
                     seen.add(fn.name)
 
 
+def test_script_reliable():
+    """Sicherungen vor 0.3.1 lasen Scripts in Zeichen statt Bytes – bei Umlauten und mehreren Teilstücken kaputt."""
+    src = (Path(__file__).parents[1] / "backups.py").read_text()
+    ns: dict = {}
+    exec(src[src.index("def script_reliable"):src.index("REASONS = {")], ns)
+    f = ns["script_reliable"]
+    assert f({"code": "x" * 5000})                          # reines ASCII: Offsets stimmten
+    assert not f({"code": "ä" * 1500})                      # > 2048 Bytes mit Umlauten: unsicher
+    assert f({"code": "ä" * 500})                           # ein Teilstück: sicher
+    assert f({"code": "ä" * 5000, "v": 2, "complete": True})
+    assert not f({"code": "x", "v": 2, "complete": False})
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

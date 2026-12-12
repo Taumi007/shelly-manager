@@ -158,6 +158,40 @@ export async function fallbackDialog(panel, mac) {
         "Für Schalter, die unabhängig von HA funktionieren sollen. Umschalten ohne neues Hochladen."));
   }
 
+  // Hue-Bridge: Adresse aus der Hue-Integration oder fest eingestellt (gilt für alle Fallback-Geräte)
+  function hueBox() {
+    const hi = st.hue_info;
+    const input = h("input", { type: "text", value: hi.override ?? "", placeholder: `automatisch: ${hi.auto_host ?? "?"}`, style: { width: "220px" } });
+    const result = h("span", { class: "small" });
+    const test = async () => {
+      result.replaceChildren(spinner(14), " Shelly fragt die Bridge an …");
+      try {
+        const r = await panel.hass.callWS({ type: "shelly_manager/fallback/hue_check", mac, host: input.value.trim() || null });
+        result.replaceChildren(r.ok ? h("span", { class: "ok" }, icon(MDI.ok, 14), ` erreichbar: »${r.name}« unter ${r.host} (${r.ms} ms)`)
+          : h("span", { class: "sev-error" }, icon(MDI.error, 14), ` ${r.host} nicht erreichbar: ${r.error}`));
+      } catch (err) { result.replaceChildren(h("span", { class: "sev-error" }, String(err.message ?? err))); }
+    };
+    const apply = async () => {
+      result.replaceChildren(spinner(14), " Speichere und lade die Fallback-Scripts neu hoch …");
+      try {
+        const r = await panel.hass.callWS({ type: "shelly_manager/fallback/hue_set", host: input.value.trim() || null });
+        st.hue_info = r;
+        const bad = Object.entries(r.redeployed ?? {}).filter(([, e]) => e);
+        result.replaceChildren(h("span", { class: bad.length ? "sev-warning" : "ok" },
+          `Adresse ${r.used}${r.override ? " (fest)" : " (automatisch)"} · ${Object.keys(r.redeployed ?? {}).length - bad.length} Scripts neu hochgeladen`
+          + (bad.length ? ` · Fehler: ${bad.map(([m, e]) => `${panel.byMac.get(m)?.name ?? m}: ${e}`).join("; ")}` : "")));
+      } catch (err) { result.replaceChildren(h("span", { class: "sev-error" }, String(err.message ?? err))); }
+    };
+    return h("div", { class: "field" },
+      h("span", { class: "flabel" }, `Hue-Bridge »${hi.title ?? ""}« – Adresse für alle Fallback-Scripts`),
+      h("div", { class: "row wrap" }, input,
+        h("button", { class: "btn", onclick: test }, "Verbindung vom Shelly testen"),
+        h("button", { class: "btn", onclick: apply }, "Für alle übernehmen")),
+      h("span", { class: "small muted" }, `Verwendet: ${hi.used ?? "–"}${hi.override ? " (fest eingestellt)" : " (aus der Hue-Integration – zieht automatisch nach)"}. ` +
+        "Leer lassen = automatisch. Der Test läuft direkt auf diesem Shelly und zeigt, ob er die Bridge im Netz erreicht."),
+      result);
+  }
+
   let saveError = null;
   function render() {
     const errBox = saveError ? h("div", { class: "donebar bad" }, icon(MDI.error, 18), `Hochladen fehlgeschlagen: ${saveError}`) : null;
@@ -165,7 +199,8 @@ export async function fallbackDialog(panel, mac) {
     const info = st.script_id != null && st.enabled
       ? h("p", { class: "small" }, icon(MDI.ok, 14, "ok"), ` Aktiv (Script ${st.script_id}) · hochgeladen ${fmtAgo(st.deployed_at)}`,
         st.ws_connected === true ? " · WebSocket zu HA verbunden" : st.ws_connected === false ? h("span", { class: "sev-warning" }, " · WebSocket zu HA getrennt") : "",
-        st.last_beat ? ` · letzter Herzschlag ${fmtAgo(st.last_beat)}` : "", st.error ? h("span", { class: "sev-error" }, ` · ${st.error}`) : null)
+        st.last_beat ? ` · letzter Herzschlag ${fmtAgo(st.last_beat)}` : "", st.error ? h("span", { class: "sev-error" }, ` · ${st.error}`) : null,
+        st.warning ? h("span", { class: "sev-warning" }, ` · ${st.warning}`) : null)
       : h("p", { class: "small muted" }, "Noch nicht aktiv.");
     dlg.setBody(h("div", { class: "form" },
       errBox,
@@ -173,6 +208,7 @@ export async function fallbackDialog(panel, mac) {
         "(HA aus oder Neustart), übernimmt er die Tasten selbst. Als Absicherung dient ein Herzschlag (1×/Minute). Ziel-IPs hält der Manager aktuell."),
       info,
       st.script_id != null && st.enabled ? alwaysToggle() : null,
+      st.hue_info?.available && (bindings.some((b) => b.targets.some((t) => t.kind === "hue")) || st.hue_info.override) ? hueBox() : null,
       !inputs.length ? h("p", { class: "sev-warning" }, "Dieses Gerät hat keine Eingänge.") : null,
       bindings.map((b, n) => bindingCard(b, n)),
       inputs.length ? h("button", { class: "btn", style: { alignSelf: "flex-start" }, onclick: () => {

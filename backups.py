@@ -28,6 +28,15 @@ _LOGGER = logging.getLogger(__name__)
 KEEP_PER_DEVICE = 10
 KEEP_TOTAL = 300
 SUB_RE = re.compile(r"-(em:\d+-[abc]|[a-z0-9_]+:\d+)(?:-[a-z0-9_]+)?$")
+def script_reliable(s: dict) -> bool:
+    """Ist der gesicherte Script-Code vollständig? Sicherungen vor 0.3.1 lasen in Zeichen statt Bytes und konnten
+    an den Nahtstellen (alle 2048 Bytes) kaputt sein – nur bei reinem ASCII oder kurzem Code waren sie sicher richtig."""
+    code = s.get("code") or ""
+    if s.get("v") == 2:
+        return bool(s.get("complete"))
+    return code.isascii() or len(code.encode("utf-8")) <= 2048
+
+
 REASONS = {"manual": "manuell", "reset": "vor dem Zurücksetzen", "migrate": "vor dem Gerätewechsel", "import": "importiert"}
 
 
@@ -112,15 +121,21 @@ class Backups:
         out: dict[str, Any] = {"scripts": [], "webhooks": [], "schedules": [], "kvs": {}}
         try:
             for s in ((await self._call(dev, "Script.List")) or {}).get("scripts", []):
-                code, offset = "", 0
+                # Der Shelly zählt offset/len in Bytes – bei Umlauten weicht das von der Zeichenzahl ab.
+                # Möglichst alles auf einmal lesen; wird doch zerteilt, mit Byte-Offsets weitermachen.
+                code, offset, parts = "", 0, 0
                 while True:
-                    part = await self._call(dev, "Script.GetCode", {"id": s["id"], "offset": offset, "len": 2048}) or {}
+                    part = await self._call(dev, "Script.GetCode", {"id": s["id"], "offset": offset}) or {}
                     data = part.get("data") or ""
                     code += data
-                    offset += len(data)
-                    if not part.get("left") or not data:
+                    offset += len(data.encode("utf-8"))
+                    parts += 1
+                    if not part.get("left") or not data or parts > 64:
                         break
-                out["scripts"].append({"name": s.get("name"), "enable": s.get("enable"), "code": code})
+                # Ein an der Nahtstelle zerteiltes Zeichen kommt als Ersatzzeichen an → Code nicht vertrauenswürdig
+                complete = "\ufffd" not in code and not (parts > 64)
+                out["scripts"].append({"name": s.get("name"), "enable": s.get("enable"), "code": code, "complete": complete,
+                                       "v": 2})
         except client.ShellyError:
             pass
         for method, key, field in (("Webhook.List", "webhooks", "hooks"), ("Schedule.List", "schedules", "jobs")):

@@ -50,6 +50,8 @@ class Fallback:
         self.m = manager
         self.hass = manager.hass
         self.cfg: dict[str, dict] = manager.data.setdefault("fallback", {})
+        # Gemeinsame Einstellungen: feste Hue-Adresse statt der aus der Hue-Integration
+        self.settings: dict = manager.data.setdefault("fallback_settings", {})
         self._template: str | None = None
         self._tick = 0
         self._sem = asyncio.Semaphore(4)
@@ -61,10 +63,59 @@ class Fallback:
 
     # ── Hue ───────────────────────────────────────────────────────────────────
     def hue_bridge(self) -> dict | None:
+        """Bridge für die Scripts: Schlüssel aus der Hue-Integration, Adresse von dort oder fest eingestellt."""
         for entry in self.hass.config_entries.async_entries("hue"):
             if entry.state is ConfigEntryState.LOADED and entry.data.get("api_key") and entry.data.get("host"):
-                return {"host": entry.data["host"], "key": entry.data["api_key"], "title": entry.title}
+                host = (self.settings.get("hue_host") or "").strip() or entry.data["host"]
+                return {"host": host, "key": entry.data["api_key"], "title": entry.title, "auto_host": entry.data["host"]}
         return None
+
+    def hue_info(self) -> dict:
+        b = self.hue_bridge()
+        return {"available": b is not None, "auto_host": b["auto_host"] if b else None,
+                "override": self.settings.get("hue_host") or None, "used": b["host"] if b else None,
+                "title": b["title"] if b else None}
+
+    async def set_hue_host(self, host: str | None) -> dict:
+        """Feste Hue-Adresse setzen (leer = aus der Hue-Integration) und alle Fallback-Scripts neu hochladen."""
+        host = (host or "").strip().removeprefix("https://").removeprefix("http://").strip("/") or None
+        if host:
+            self.settings["hue_host"] = host
+        else:
+            self.settings.pop("hue_host", None)
+        self.m._save()
+        results = {}
+        for mac, c in list(self.cfg.items()):
+            if not (c.get("enabled") and c.get("script_id") is not None):
+                continue
+            if not any(t.get("kind") == "hue" for b in c.get("bindings") or [] for t in b.get("targets") or []):
+                continue
+            try:
+                await self.deploy(mac)
+                results[mac] = None
+            except FallbackError as err:
+                results[mac] = str(err)
+        return {**self.hue_info(), "redeployed": results}
+
+    async def check_hue(self, mac: str, host: str | None = None) -> dict:
+        """Kommt der Shelly an die Bridge? Der Shelly selbst ruft /api/config auf (öffentlich, ohne Schlüssel)."""
+        host = (host or "").strip().removeprefix("https://").removeprefix("http://").strip("/") or (self.hue_bridge() or {}).get("host")
+        if not host:
+            raise FallbackError("Keine Hue-Bridge bekannt")
+        t0 = time.monotonic()
+        try:
+            res = await self._rpc(mac, "HTTP.GET", {"url": f"https://{host}/api/config", "ssl_ca": "*", "timeout": 5}) or {}
+        except client.ShellyError as err:
+            return {"ok": False, "host": host, "error": str(err), "ms": int((time.monotonic() - t0) * 1000)}
+        ms = int((time.monotonic() - t0) * 1000)
+        name = None
+        try:
+            name = json.loads(res.get("body") or "{}").get("name")
+        except ValueError:
+            pass
+        ok = res.get("code") == 200 and name is not None
+        return {"ok": ok, "host": host, "ms": ms, "code": res.get("code"), "name": name,
+                "error": None if ok else f"Antwort {res.get('code')}: {(res.get('body') or '')[:80]}"}
 
     async def hue_targets(self) -> dict:
         """Lampen, Räume/Zonen (grouped_light) und Szenen direkt von der Bridge (CLIP v2)."""
@@ -112,11 +163,16 @@ class Fallback:
     def get(self, mac: str) -> dict:
         return self.cfg.get(mac) or {"enabled": False, "bindings": []}
 
-    def compile(self, mac: str) -> dict:
-        """Belegungen → kompakte Script-Konfiguration (Ziel-IPs aufgelöst)."""
+    def compile(self, mac: str, warnings: list[str] | None = None) -> dict:
+        """Belegungen → kompakte Script-Konfiguration (Ziel-IPs aufgelöst).
+
+        Ein Shelly-Ziel ohne bekannte IP (z. B. zurückgesetzt) wird übersprungen und in warnings vermerkt –
+        sonst ließe sich das Script gar nicht mehr aktualisieren (etwa nach einer neuen Hue-Adresse).
+        """
         conf = self.get(mac)
         hue = None
         out_b = []
+        warnings = warnings if warnings is not None else []
         for n, b in enumerate(conf["bindings"]):
             targets = []
             for t in b.get("targets", []):
@@ -132,7 +188,8 @@ class Fallback:
                 elif t["kind"] == "shelly":
                     dev = self.m.collect_one(t["mac"])
                     if not dev or not dev.get("host"):
-                        raise FallbackError(f"Ziel-Shelly {t.get('name') or t['mac']} hat keine bekannte IP")
+                        warnings.append(f"Ziel »{t.get('name') or t['mac']}« übersprungen (keine bekannte IP)")
+                        continue
                     targets.append({"k": "y", "ip": dev["host"], "ch": int(t.get("channel", 0))})
                 elif t["kind"] == "local":
                     targets.append({"k": "l", "ch": int(t.get("channel", 0))})
@@ -149,10 +206,10 @@ class Fallback:
             cfg["hue"] = "https://" + hue["host"] + "/api/" + hue["key"] + "/"
         return cfg
 
-    def script(self, mac: str) -> tuple[str, str]:
+    def script(self, mac: str, warnings: list[str] | None = None) -> tuple[str, str]:
         # Bei jedem Erzeugen frisch lesen (läuft im Executor), damit Script-Updates ohne Neustart greifen
         template = TEMPLATE.read_text(encoding="utf-8")
-        cfg = json.dumps(self.compile(mac), separators=(",", ":"))
+        cfg = json.dumps(self.compile(mac, warnings), separators=(",", ":"))
         code = template.replace("__CFG__", cfg)
         return code, hashlib.sha1(code.encode()).hexdigest()[:12]
 
@@ -211,7 +268,8 @@ class Fallback:
             return await self._deploy(mac)
 
     async def _deploy(self, mac: str) -> dict:
-        code, digest = await self.hass.async_add_executor_job(self.script, mac)
+        warnings: list[str] = []
+        code, digest = await self.hass.async_add_executor_job(self.script, mac, warnings)
         self.m._set_busy(mac, "running")
         try:
             sid = await self._script_id(mac, create=True)
@@ -230,7 +288,8 @@ class Fallback:
                 raise client.ShellyError(f"Script startet nicht: {(stat.get('error_msg') or stat.get('errors') or '?')!s:.120}")
             await self._rpc(mac, "KVS.Set", {"key": "shm_hb", "value": str(int(time.time()))})
             restart = await self._ensure_ws(mac)
-            self.cfg[mac].update(script_id=sid, hash=digest, deployed_at=time.time(), error=None)
+            self.cfg[mac].update(script_id=sid, hash=digest, deployed_at=time.time(), error=None,
+                                 warning="; ".join(warnings) or None)
             if restart:
                 await self._rpc(mac, "Shelly.Reboot", {"delay_ms": 500})
             return {"deployed": True, "script_id": sid, "size": len(code), "rebooted": restart}
@@ -336,4 +395,5 @@ class Fallback:
         c = self.cfg.get(mac) or {}
         return {"enabled": bool(c.get("enabled")), "bindings": c.get("bindings", []), "script_id": c.get("script_id"),
                 "always_cfg": bool(c.get("always")),
-                "deployed_at": c.get("deployed_at"), "last_beat": c.get("last_beat"), "error": c.get("error")}
+                "deployed_at": c.get("deployed_at"), "last_beat": c.get("last_beat"), "error": c.get("error"),
+                "warning": c.get("warning")}

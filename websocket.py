@@ -498,7 +498,7 @@ async def ws_fallback_get(hass: HomeAssistant, connection, msg) -> None:
         return
     st = m.fallback.status(msg["mac"])
     live = await m.fallback.live(msg["mac"]) if st["script_id"] is not None else {}
-    connection.send_result(msg["id"], {**st, **live, "hue": m.fallback.hue_bridge() is not None})
+    connection.send_result(msg["id"], {**st, **live, "hue": m.fallback.hue_bridge() is not None, "hue_info": m.fallback.hue_info()})
 
 
 @websocket_api.require_admin
@@ -1063,6 +1063,33 @@ def ws_migrate_cancel(hass: HomeAssistant, connection, msg) -> None:
     connection.send_result(msg["id"], {"cancelled": m.migration.cancel(msg["op_id"])})
 
 
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "shelly_manager/fallback/hue_set", vol.Optional("host"): vol.Any(None, str)})
+@websocket_api.async_response
+async def ws_fallback_hue_set(hass: HomeAssistant, connection, msg) -> None:
+    """Feste Hue-Adresse für alle Fallback-Scripts (leer = aus der Hue-Integration); lädt betroffene Scripts neu hoch."""
+    if (m := _manager(hass, connection, msg)) is None:
+        return
+    res = await m.fallback.set_hue_host(msg.get("host"))
+    m.emit({"kind": "changed"})
+    connection.send_result(msg["id"], res)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "shelly_manager/fallback/hue_check", vol.Required("mac"): str,
+                                  vol.Optional("host"): vol.Any(None, str)})
+@websocket_api.async_response
+async def ws_fallback_hue_check(hass: HomeAssistant, connection, msg) -> None:
+    """Der Shelly selbst fragt die Bridge an – zeigt, ob er sie im Netz erreicht."""
+    if (m := _manager(hass, connection, msg)) is None:
+        return
+    from .fallback import FallbackError
+    try:
+        connection.send_result(msg["id"], await m.fallback.check_hue(msg["mac"], msg.get("host")))
+    except FallbackError as err:
+        connection.send_error(msg["id"], "fallback", str(err))
+
+
 @callback
 def async_register_commands(hass: HomeAssistant) -> None:
     for cmd in (ws_get, ws_device, ws_refresh, ws_scan, ws_subscribe, ws_names_preview, ws_names_apply, ws_input_set,
@@ -1077,5 +1104,5 @@ def async_register_commands(hass: HomeAssistant) -> None:
                 ws_virtual_list, ws_virtual_sources, ws_virtual_check, ws_virtual_fix_ip, ws_virtual_save,
                 ws_virtual_deploy, ws_virtual_sensor, ws_virtual_remove, ws_virtual_state, ws_virtual_diag,
                 ws_backups_list, ws_backups_get, ws_backups_create, ws_backups_delete, ws_backups_import,
-                ws_migrate_preview, ws_migrate_start, ws_migrate_cancel):
+                ws_migrate_preview, ws_migrate_start, ws_migrate_cancel, ws_fallback_hue_set, ws_fallback_hue_check):
         websocket_api.async_register_command(hass, cmd)
