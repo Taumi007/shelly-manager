@@ -4,6 +4,12 @@ import { MDI, fmtAgo, h, icon, spinner } from "./util.js";
 
 const loading = (text) => h("p", { class: "row muted" }, spinner(16), text);
 const TYPES = { double: "Doppeltaster (links ein/Szenen · rechts aus · halten dimmt)", single: "Einzeltaster (umschalten · halten dimmt)", switch: "Schalter (jede Änderung schaltet um)" };
+const SENSOR_TYPES = {
+  hue_button: "Hue-Dimmschalter (Taste 1 ein/Szenen · 2/3 heller/dunkler · 4 aus)",
+  hue_motion: "Hue-Bewegungsmelder (Bewegung ein · nach Wartezeit aus)",
+};
+const isSensor = (b) => b.type in SENSOR_TYPES;
+const usesHue = (b) => isSensor(b) || b.targets.some((t) => t.kind === "hue");
 const OUT = ["switch"];
 
 export async function fallbackDialog(panel, mac) {
@@ -33,7 +39,7 @@ export async function fallbackDialog(panel, mac) {
     if (hue || !st.hue) return;
     try { hue = await panel.hass.callWS({ type: "shelly_manager/fallback/hue" }); } catch (err) { hue = { available: false, error: String(err.message ?? err) }; }
   }
-  if (bindings.some((b) => b.targets.some((t) => t.kind === "hue"))) await loadHue();
+  if (bindings.some(usesHue)) await loadHue();
 
   const select = (options, value, onchange) => h("select", { onchange: (e) => onchange(e.target.value) },
     options.map(([v, l]) => h("option", { value: v, selected: String(v) === String(value) }, l)));
@@ -47,7 +53,7 @@ export async function fallbackDialog(panel, mac) {
   function bindingCard(b, n) {
     const card = h("div", { class: "wzch" });
     const redraw = () => { card.replaceWith(bindingCard(b, n)); setActions(); };
-    const inputsRow = b.type === "double"
+    const inputsRow = isSensor(b) ? sensorRow(b, redraw) : b.type === "double"
       ? [h("label", { class: "field" }, h("span", { class: "flabel" }, "Links (ein / Szenen / heller)"),
           select(inputs.map((i) => [i.idx, inputLabel(i.idx)]), b.inputs[0], (v) => { b.inputs[0] = Number(v); })),
         h("label", { class: "field" }, h("span", { class: "flabel" }, "Rechts (aus / dunkler)"),
@@ -55,7 +61,7 @@ export async function fallbackDialog(panel, mac) {
       : [h("label", { class: "field" }, h("span", { class: "flabel" }, b.type === "switch" ? "Eingang" : "Taste"),
           select(inputs.map((i) => [i.idx, inputLabel(i.idx)]), b.inputs[0], (v) => { b.inputs[0] = Number(v); }))];
     const hueGroups = new Set(b.targets.filter((t) => t.kind === "hue" && t.rtype === "grouped_light").map((t) => t.id));
-    const sceneList = hue?.available && b.type === "double" && hueGroups.size
+    const sceneList = hue?.available && (b.type === "double" || b.type === "hue_button") && hueGroups.size
       ? hue.scenes.filter((s) => hueGroups.has(s.group)) : [];
     // Neues Ziel hinzufügen
     const addKind = select([["", "Ziel hinzufügen …"], ...(st.hue ? [["hue", "Hue-Lampe / -Raum"]] : []), ["shelly", "Anderer Shelly"],
@@ -89,14 +95,20 @@ export async function fallbackDialog(panel, mac) {
       h("div", { class: "wzch-head" }, h("b", { class: "grow" }, `Belegung ${n + 1}`),
         h("button", { class: "icon-btn sm", "aria-label": "Belegung entfernen", onclick: () => { bindings.splice(n, 1); render(); } }, icon(MDI.close, 16))),
       h("label", { class: "field" }, h("span", { class: "flabel" }, "Art"),
-        select(Object.entries(TYPES), b.type, (v) => { b.type = v; b.inputs = v === "double" ? [b.inputs[0] ?? 0, b.inputs[1] ?? 1] : [b.inputs[0] ?? 0]; redraw(); })),
+        select(typeOptions(), b.type, async (v) => {
+          b.type = v;
+          const first = inputs[0]?.idx ?? 0;
+          b.inputs = v in SENSOR_TYPES ? [] : v === "double" ? [b.inputs[0] ?? first, b.inputs[1] ?? inputs[1]?.idx ?? first] : [b.inputs[0] ?? first];
+          if (v in SENSOR_TYPES) { if (b.sensor?.kind && b.sensor.kind !== (v === "hue_button" ? "button" : "motion")) b.sensor = null; await loadHue(); }
+          redraw();
+        })),
       h("div", { class: "wzgrid" }, inputsRow),
       h("div", { class: "field" }, h("span", { class: "flabel" }, "Ziele"),
         b.targets.length ? b.targets.map((t, i) => h("div", { class: "row small" }, h("span", { class: "grow" }, targetLabel(t)),
           h("button", { class: "icon-btn sm", "aria-label": "Ziel entfernen", onclick: () => { b.targets.splice(i, 1); redraw(); } }, icon(MDI.close, 14))))
           : h("span", { class: "muted small" }, "noch kein Ziel"),
         h("div", { class: "row" }, addKind, picker)),
-      sceneList.length ? sceneEditor(b, sceneList, redraw) : null,
+      sceneList.length ? sceneEditor(b, sceneList, redraw, b.type === "hue_button" ? "Taste 1" : "Links") : null,
       b.type === "single" ? h("label", { class: "row small" }, h("input", { type: "checkbox", checked: b.dim !== false, onchange: (e) => { b.dim = e.target.checked; } }),
         "Halten dimmt (nur Hue)") : null,
       st.script_id != null && st.enabled ? testRow(b) : null,
@@ -105,13 +117,46 @@ export async function fallbackDialog(panel, mac) {
   }
 
   // Szenen für »Links« per Klick-Geste: geordnete Liste, höchstens 3, verschiebbar
-  function sceneEditor(b, sceneList, redraw) {
+  // Auswahl: welche Belegungsarten es auf diesem Gerät gibt
+  function typeOptions() {
+    return [...(inputs.length ? Object.entries(TYPES) : []), ...(st.hue ? Object.entries(SENSOR_TYPES) : [])];
+  }
+
+  // Hue-Sensor wählen, beim Bewegungsmelder Wartezeit und »nur bei Dunkelheit«
+  function sensorRow(b, redraw) {
+    const kind = b.type === "hue_button" ? "button" : "motion";
+    if (!hue) return [h("span", { class: "muted small" }, "Lade Hue-Sensoren …")];
+    if (!hue.available) return [h("span", { class: "sev-error small" }, hue.error ?? "Hue-Integration nicht verfügbar")];
+    const list = (hue.sensors ?? []).filter((x) => x.kind === kind);
+    const cur = b.sensor?.id && list.find((x) => x.id === b.sensor.id);
+    const out = [h("label", { class: "field" }, h("span", { class: "flabel" }, kind === "button" ? "Dimmschalter" : "Bewegungsmelder"),
+      select([["", list.length ? "Sensor wählen …" : "keine gefunden"], ...list.map((x) => [x.id, `${x.name}${x.model ? ` (${x.model})` : ""}`])],
+        b.sensor?.id ?? "", (v) => {
+          const x = list.find((y) => y.id === v);
+          b.sensor = x ? { id: x.id, kind: x.kind, v1: x.v1, light_v1: x.light_v1 ?? null, name: x.name } : null;
+          redraw();
+        }),
+      b.sensor && !cur ? h("span", { class: "sev-warning small" }, `»${b.sensor.name ?? b.sensor.id}« nicht mehr an der Bridge – bitte neu wählen`) : null)];
+    if (kind === "motion") {
+      out.push(h("label", { class: "field" }, h("span", { class: "flabel" }, "Aus nach (Sekunden ohne Bewegung)"),
+        h("input", { type: "number", min: 5, max: 7200, value: b.off_after ?? 120, style: { width: "90px" },
+          onchange: (e) => { b.off_after = Math.max(5, Math.min(7200, Number(e.target.value) || 120)); } })));
+      if (b.sensor?.light_v1) out.push(h("label", { class: "row small" }, h("input", { type: "checkbox", checked: !!b.dark, onchange: (e) => { b.dark = e.target.checked; } }),
+        "Nur bei Dunkelheit (Helligkeitssensor des Melders)"));
+    }
+    out.push(h("span", { class: "small muted", style: { gridColumn: "1 / -1" } },
+      "Nur bei ausgefallenem HA fragt der Shelly den Sensor reihum bei der Bridge ab (etwa alle 1,5 s je Sensor) – Reaktion nach ca. 1–3 s. " +
+      "Läuft HA, schaltet das Script nichts."));
+    return out;
+  }
+
+  function sceneEditor(b, sceneList, redraw, which = "Links") {
     b.scenes = (b.scenes ?? []).filter((x) => typeof x === "object");
     const move = (i, d) => { const s = b.scenes; [s[i], s[i + d]] = [s[i + d], s[i]]; redraw(); };
     const avail = sceneList.filter((s) => !b.scenes.some((x) => x.id === s.id));
     return h("div", { class: "field" },
-      h("span", { class: "flabel" }, "Szenen für »Links« – 1× klicken = 1. Szene, 2× = 2. Szene, 3× = 3. Szene (max. 3; leer = nur einschalten). " +
-        "Bei mehreren Szenen schaltet es erst nach dem letzten Klick (ca. 0,5 s)."),
+      h("span", { class: "flabel" }, which === "Links" ? "Szenen für »Links« – 1× klicken = 1. Szene, 2× = 2. Szene, 3× = 3. Szene (max. 3; leer = nur einschalten). " +
+        "Bei mehreren Szenen schaltet es erst nach dem letzten Klick (ca. 0,5 s)." : `Szenen für »${which}« – jedes Drücken schaltet zur nächsten Szene (max. 3; leer = nur einschalten).`),
       b.scenes.map((sc, i) => h("div", { class: "row small scene-row" },
         h("span", { class: "badge" }, String(i + 1)), h("span", { class: "grow" }, sc.name ?? sc.id),
         h("button", { class: "icon-btn sm", "aria-label": "nach oben", disabled: i === 0, onclick: () => move(i, -1) }, icon(MDI.sortAsc, 16)),
@@ -125,6 +170,19 @@ export async function fallbackDialog(panel, mac) {
   }
 
   function testRow(b) {
+    if (isSensor(b)) {
+      const n = bindings.indexOf(b);
+      const act = (label, action) => h("button", { class: "mini", onclick: async () => {
+        try {
+          await panel.hass.callWS({ type: "shelly_manager/fallback/test", mac, binding: n, action });
+          panel.toast("Ausgelöst – so schaltet das Script bei ausgefallenem HA.", "ok");
+        } catch (err) { panel.toast(err.message ?? String(err), "error"); }
+      } }, label);
+      // Tests gelten für den hochgeladenen Stand: nur anbieten, wenn die Belegung schon gespeichert ist
+      if (!(st.bindings ?? [])[n] || st.bindings[n].type !== b.type) return h("p", { class: "small muted" }, "Test nach dem Hochladen möglich.");
+      return h("div", { class: "row wrap small" }, h("span", { class: "muted" }, "Test:"), act("Ein", "on"), act("Aus", "off"),
+        b.type === "hue_button" ? [act("Heller", "up"), act("Dunkler", "down")] : null);
+    }
     const fire = async (input, event) => {
       try {
         await panel.hass.callWS({ type: "shelly_manager/fallback/test", mac, input, event });
@@ -208,11 +266,13 @@ export async function fallbackDialog(panel, mac) {
         "(HA aus oder Neustart), übernimmt er die Tasten selbst. Als Absicherung dient ein Herzschlag (1×/Minute). Ziel-IPs hält der Manager aktuell."),
       info,
       st.script_id != null && st.enabled ? alwaysToggle() : null,
-      st.hue_info?.available && (bindings.some((b) => b.targets.some((t) => t.kind === "hue")) || st.hue_info.override) ? hueBox() : null,
-      !inputs.length ? h("p", { class: "sev-warning" }, "Dieses Gerät hat keine Eingänge.") : null,
+      st.hue_info?.available && (bindings.some(usesHue) || st.hue_info.override) ? hueBox() : null,
+      !inputs.length ? h("p", { class: st.hue ? "small muted" : "sev-warning" }, st.hue
+        ? "Dieses Gerät hat keine Eingänge – möglich sind Hue-Dimmschalter und -Bewegungsmelder." : "Dieses Gerät hat keine Eingänge.") : null,
       bindings.map((b, n) => bindingCard(b, n)),
-      inputs.length ? h("button", { class: "btn", style: { alignSelf: "flex-start" }, onclick: () => {
-        bindings.push({ type: "double", inputs: [inputs[0]?.idx ?? 0, inputs[1]?.idx ?? 0], targets: [], scenes: [], dim: true });
+      inputs.length || st.hue ? h("button", { class: "btn", style: { alignSelf: "flex-start" }, onclick: async () => {
+        if (inputs.length) bindings.push({ type: "double", inputs: [inputs[0]?.idx ?? 0, inputs[1]?.idx ?? 0], targets: [], scenes: [], dim: true });
+        else { await loadHue(); bindings.push({ type: "hue_button", inputs: [], targets: [], scenes: [], dim: true, sensor: null }); }
         render();
       } }, icon(MDI.tag, 16), "Belegung hinzufügen") : null));
     setActions();
@@ -220,11 +280,11 @@ export async function fallbackDialog(panel, mac) {
 
   // Bei jeder Änderung neu prüfen – Kartenänderungen zeichnen nur die Karte, nicht den ganzen Dialog
   function setActions() {
-    const missing = bindings.filter((b) => !b.targets.length).length;
+    const missing = bindings.filter((b) => !b.targets.length || (isSensor(b) && !b.sensor?.v1)).length;
     dlg.setActions([
       st.script_id != null ? { label: "Fallback entfernen", onclick: remove } : { label: "Abbrechen" },
       { label: "Schließen" },
-      { label: !bindings.length ? "Speichern & hochladen (erst Belegung anlegen)" : missing ? `Speichern & hochladen (${missing} Belegung ohne Ziel)` : "Speichern & hochladen",
+      { label: !bindings.length ? "Speichern & hochladen (erst Belegung anlegen)" : missing ? `Speichern & hochladen (${missing} Belegung ohne Ziel/Sensor)` : "Speichern & hochladen",
         primary: true, disabled: !bindings.length || missing > 0, onclick: save },
     ]);
   }

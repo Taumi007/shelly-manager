@@ -3,6 +3,7 @@
 // (KVS »shm_hb«) geschrieben hat. Im Normalbetrieb tut das Script nichts.
 // Belegungen: d = Doppeltaster [links, rechts], s = Einzeltaster [taste], w = Schalter [eingang]
 // Ziele: h = Hue (CLIP v2), y = anderer Shelly, l = eigener Ausgang
+// hb/hm = Hue-Dimmschalter / -Bewegungsmelder (ohne Eingang, siehe fallback_sensors.js)
 var CFG = __CFG__;
 var HB = 0;
 var FORCE = false;
@@ -211,4 +212,5 @@ if (CFG.ws) {
 
 // Gespeicherten Zustand laden und regelmäßig auffrischen
 refresh();
-Timer.set(20000, true, refresh);
+// Handle merken: das Hue-Sensor-Modul (fallback_sensors.js) übernimmt das Auffrischen in seinem Takt
+var RT = Timer.set(20000, true, refresh);

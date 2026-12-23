@@ -33,12 +33,15 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 SCRIPT_NAME = "shelly-manager-fallback"
 TEMPLATE = Path(__file__).parent / "fallback_script.js"
+SENSORS = Path(__file__).parent / "fallback_sensors.js"   # nur angehängt, wenn Hue-Sensoren belegt sind
 HEARTBEAT = 60          # s zwischen zwei Herzschlägen
 TIMEOUT = 180           # s ohne Herzschlag → Script übernimmt (nur wenn der WebSocket nie verbunden war)
 GRACE = 15              # s getrennter WebSocket → Script übernimmt (greift auch bei HA-Neustarts)
 SYNC_EVERY = 5          # jeder n-te Herzschlag prüft, ob sich Ziel-Adressen geändert haben
 CHUNK = 1000            # Zeichen pro Script.PutCode
-TYPE = {"double": "d", "single": "s", "switch": "w"}
+TYPE = {"double": "d", "single": "s", "switch": "w", "hue_button": "hb", "hue_motion": "hm"}
+SENSOR_TYPES = ("hue_button", "hue_motion")
+OFF_AFTER = 120         # s ohne Bewegung → aus (Voreinstellung für Hue-Bewegungsmelder)
 
 
 class FallbackError(Exception):
@@ -125,7 +128,7 @@ class Fallback:
         headers = {"hue-application-key": bridge["key"]}
         out: dict[str, Any] = {}
         async with aiohttp.ClientSession() as session:
-            for rtype in ("light", "grouped_light", "room", "zone", "scene"):
+            for rtype in ("light", "grouped_light", "room", "zone", "scene", "device", "button", "motion", "light_level"):
                 try:
                     async with session.get(f"https://{bridge['host']}/clip/v2/resource/{rtype}", headers=headers,
                                            ssl=False, timeout=aiohttp.ClientTimeout(total=8)) as resp:
@@ -157,7 +160,7 @@ class Fallback:
                   for sc in out.get("scene", []) if sc.get("id_v1")]
         return {"available": True, "bridge": bridge["title"],
                 "targets": sorted(groups, key=lambda x: x["name"]) + sorted(lights, key=lambda x: x["name"]),
-                "scenes": sorted(scenes, key=lambda x: x["name"])}
+                "scenes": sorted(scenes, key=lambda x: x["name"]), "sensors": _hue_sensors(out, room_of_device)}
 
     # ── Konfiguration ─────────────────────────────────────────────────────────
     def get(self, mac: str) -> dict:
@@ -173,7 +176,23 @@ class Fallback:
         hue = None
         out_b = []
         warnings = warnings if warnings is not None else []
+        sensors: list[dict] = []
         for n, b in enumerate(conf["bindings"]):
+            if b["type"] in SENSOR_TYPES:
+                sen = b.get("sensor") or {}
+                if not sen.get("v1"):
+                    raise FallbackError(f"Belegung {n + 1}: bitte einen Hue-Sensor wählen")
+                hue = hue or self.hue_bridge()
+                if hue is None:
+                    raise FallbackError("Hue-Integration nicht geladen")
+                e = {"b": n, "id": sen["v1"].rsplit("/", 1)[-1], "m": "b" if b["type"] == "hue_button" else "m"}
+                if e["m"] == "m":
+                    e["off"] = int(b.get("off_after") or OFF_AFTER)
+                    if b.get("dark") and sen.get("light_v1"):
+                        e["ll"] = sen["light_v1"].rsplit("/", 1)[-1]
+                        if not any(x["m"] == "l" and x["id"] == e["ll"] for x in sensors):
+                            sensors.append({"b": n, "id": e["ll"], "m": "l"})
+                sensors.append(e)
             targets = []
             for t in b.get("targets", []):
                 if t["kind"] == "hue":
@@ -198,20 +217,34 @@ class Fallback:
             for sc in b.get("scenes", [])[:3]:  # Reihenfolge = Zyklus, höchstens drei
                 if isinstance(sc, dict) and sc.get("v1") and sc.get("group_v1"):
                     scenes.append([sc["group_v1"].strip("/") + "/action", sc["v1"].rsplit("/", 1)[-1]])
-            out_b.append({"n": n, "t": TYPE[b["type"]], "i": [int(i) for i in b["inputs"]], "dim": bool(b.get("dim", True)),
+            out_b.append({"n": n, "t": TYPE[b["type"]], "i": [int(i) for i in b.get("inputs") or []], "dim": bool(b.get("dim", True)),
                           "g": targets, "sc": scenes})
         cfg: dict[str, Any] = {"timeout": TIMEOUT, "grace": GRACE, "ws": True, "b": out_b}
+        if sensors:
+            cfg["hs"] = sensors
         if hue:
             # v1-API über HTTPS (die Bridge leitet HTTP um); ein Befehl dauert auf dem Shelly ca. 1,3 s
             cfg["hue"] = "https://" + hue["host"] + "/api/" + hue["key"] + "/"
         return cfg
 
-    def script(self, mac: str, warnings: list[str] | None = None) -> tuple[str, str]:
-        # Bei jedem Erzeugen frisch lesen (läuft im Executor), damit Script-Updates ohne Neustart greifen
-        template = TEMPLATE.read_text(encoding="utf-8")
-        cfg = json.dumps(self.compile(mac, warnings), separators=(",", ":"))
-        code = template.replace("__CFG__", cfg)
+    @staticmethod
+    def _templates() -> tuple[str, str]:
+        # Bei jedem Erzeugen frisch lesen (im Executor), damit Script-Updates ohne Neustart greifen
+        return TEMPLATE.read_text(encoding="utf-8"), SENSORS.read_text(encoding="utf-8")
+
+    @staticmethod
+    def build(templates: tuple[str, str], cfg: dict) -> tuple[str, str]:
+        main, sensors = templates
+        code = main.replace("__CFG__", json.dumps(cfg, separators=(",", ":")))
+        if cfg.get("hs"):
+            code += "\n" + sensors
         return code, hashlib.sha1(code.encode()).hexdigest()[:12]
+
+    async def script(self, mac: str, warnings: list[str] | None = None) -> tuple[str, str]:
+        """Script erzeugen. Die Konfiguration entsteht in der Ereignisschleife (liest Registries und
+        Config-Einträge – das ist aus einem Executor-Thread nicht sicher), nur das Lesen der Vorlagen läuft im Executor."""
+        cfg = self.compile(mac, warnings)
+        return self.build(await self.hass.async_add_executor_job(self._templates), cfg)
 
     # ── Gerät ─────────────────────────────────────────────────────────────────
     async def _rpc(self, mac: str, method: str, params: dict | None = None) -> Any:
@@ -231,7 +264,9 @@ class Fallback:
         return (await self._rpc(mac, "Script.Create", {"name": SCRIPT_NAME}))["id"]
 
     async def save(self, mac: str, bindings: list[dict], enabled: bool = True) -> dict:
-        self.cfg[mac] = {"enabled": enabled, "bindings": bindings}
+        # Bestehende Einträge (Script-ID, »dauerhaft aktiv«, gemerkte WebSocket-Einstellung) behalten –
+        # nur Belegungen und Schalter ersetzen. Früher ging hier »always« und »prev_ws« verloren.
+        self.cfg.setdefault(mac, {}).update(enabled=enabled, bindings=bindings)
         self.m._save()
         if not enabled or not bindings:
             await self.remove(mac, keep_config=True)
@@ -269,7 +304,7 @@ class Fallback:
 
     async def _deploy(self, mac: str) -> dict:
         warnings: list[str] = []
-        code, digest = await self.hass.async_add_executor_job(self.script, mac, warnings)
+        code, digest = await self.script(mac, warnings)
         self.m._set_busy(mac, "running")
         try:
             sid = await self._script_id(mac, create=True)
@@ -332,6 +367,14 @@ class Fallback:
             raise FallbackError("Fallback ist auf diesem Gerät nicht eingerichtet")
         return await self._rpc(mac, "Script.Eval", {"id": sid, "code": f"test({int(input_idx)},{json.dumps(event)})"})
 
+    async def test_action(self, mac: str, binding: int, action: str) -> Any:
+        """Aktion einer Belegung direkt auslösen (für Hue-Sensor-Belegungen ohne eigenen Eingang)."""
+        sid = (self.cfg.get(mac) or {}).get("script_id")
+        if sid is None:
+            raise FallbackError("Fallback ist auf diesem Gerät nicht eingerichtet")
+        code = f"Timer.set(10,false,function(){{act(CFG.b[{int(binding)}],{json.dumps(action)})}})"
+        return await self._rpc(mac, "Script.Eval", {"id": sid, "code": code})
+
     # ── Herzschlag und Adress-Abgleich ────────────────────────────────────────
     async def _heartbeat(self, _now=None) -> None:
         self._tick += 1
@@ -346,26 +389,48 @@ class Fallback:
                 except (client.ShellyError, FallbackError) as err:
                     _LOGGER.debug("Herzschlag an %s fehlgeschlagen: %s", mac, err)
                 if self._tick % SYNC_EVERY == 0:
-                    try:
-                        _code, digest = await self.hass.async_add_executor_job(self.script, mac)
-                        if digest != self.cfg[mac].get("hash") and not self._locks.get(mac, asyncio.Lock()).locked():
-                            _LOGGER.info("Fallback-Script für %s wird aktualisiert (Ziel-Adresse geändert)", mac)
-                            await self.deploy(mac)
-                    except (FallbackError, client.ShellyError) as err:
-                        self.cfg[mac]["error"] = str(err)
+                    await self._sync(mac)
 
-        await asyncio.gather(*(beat(m) for m in active))
+        results = await asyncio.gather(*(beat(m) for m in active), return_exceptions=True)
+        for mac, res in zip(active, results):
+            if isinstance(res, BaseException) and not isinstance(res, asyncio.CancelledError):
+                _LOGGER.warning("Fallback-Herzschlag für %s: unerwarteter Fehler", mac, exc_info=res)
+
+    async def _sync(self, mac: str) -> None:
+        """Weicht das erzeugte Script vom hochgeladenen ab (neue Ziel-IP, Hue-Adresse, Vorlage), neu hochladen."""
+        c = self.cfg[mac]
+        try:
+            _code, digest = await self.script(mac)
+        except FallbackError as err:
+            c["error"] = str(err)
+            _LOGGER.warning("Fallback-Script für %s lässt sich nicht erzeugen: %s", mac, err)
+            return
+        if digest == c.get("hash"):
+            return
+        if self._locks.get(mac) is not None and self._locks[mac].locked():
+            _LOGGER.debug("Fallback %s: Upload läuft bereits, Abgleich übersprungen", mac)
+            return
+        _LOGGER.info("Fallback-Script für %s wird aktualisiert (%s → %s)", mac, c.get("hash"), digest)
+        try:
+            await self.deploy(mac)
+        except FallbackError as err:
+            _LOGGER.warning("Fallback-Script für %s nicht aktualisiert: %s", mac, err)
 
     async def live(self, mac: str) -> dict:
         out: dict[str, Any] = {"ws_connected": None, "always": None}
         try:
             out["ws_connected"] = (await self._rpc(mac, "Ws.GetStatus") or {}).get("connected")
-            kv = await self._rpc(mac, "KVS.Get", {"key": "shm_force"})
-            out["always"] = (kv or {}).get("value") == "1"
+            try:
+                kv = await self._rpc(mac, "KVS.Get", {"key": "shm_force"})
+                out["always"] = (kv or {}).get("value") == "1"
+            except client.ShellyError:
+                out["always"] = False   # KVS.Get meldet einen Fehler, wenn der Schlüssel fehlt
+            # Das Gerät ist maßgeblich: gespeicherten Wert nachziehen (sonst zeigt die Tabelle Falsches)
+            c = self.cfg.get(mac)
+            if c is not None and bool(c.get("always")) != out["always"]:
+                c["always"] = out["always"]
+                self.m._save()
         except client.ShellyError as err:
-            # KVS.Get meldet einen Fehler, wenn der Schlüssel fehlt → nicht dauerhaft aktiv
-            if out["ws_connected"] is not None:
-                out["always"] = False
             _LOGGER.debug("Fallback-Status %s: %s", mac, err)
         except FallbackError:
             pass
@@ -397,3 +462,25 @@ class Fallback:
                 "always_cfg": bool(c.get("always")),
                 "deployed_at": c.get("deployed_at"), "last_beat": c.get("last_beat"), "error": c.get("error"),
                 "warning": c.get("warning")}
+
+
+def _hue_sensors(out: dict, room_of_device: dict) -> list[dict]:
+    """Hue-Dimmschalter und Bewegungsmelder je Gerät, mit v1-Kennung (»/sensors/12«) für das Script."""
+    v1 = {r["id"]: r.get("id_v1") for k in ("button", "motion", "light_level") for r in out.get(k, [])}
+    res = []
+    for dev in out.get("device", []):
+        svc = dev.get("services") or []
+        name = dev.get("metadata", {}).get("name") or dev["id"]
+        room = room_of_device.get(dev["id"])
+        label = name if not room or name.startswith(room) else f"{room} {name}"
+        btn = next((v1[s["rid"]] for s in svc if s.get("rtype") == "button" and v1.get(s["rid"])), None)
+        mot = next((v1[s["rid"]] for s in svc if s.get("rtype") == "motion" and v1.get(s["rid"])), None)
+        light = next((v1[s["rid"]] for s in svc if s.get("rtype") == "light_level" and v1.get(s["rid"])), None)
+        buttons = sum(1 for s in svc if s.get("rtype") == "button")
+        if btn:
+            res.append({"id": dev["id"], "kind": "button", "v1": btn, "name": label, "buttons": buttons,
+                        "model": dev.get("product_data", {}).get("product_name")})
+        if mot:
+            res.append({"id": dev["id"], "kind": "motion", "v1": mot, "light_v1": light, "name": label,
+                        "model": dev.get("product_data", {}).get("product_name")})
+    return sorted(res, key=lambda x: x["name"])

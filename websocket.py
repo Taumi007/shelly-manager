@@ -516,8 +516,10 @@ async def ws_fallback_hue(hass: HomeAssistant, connection, msg) -> None:
 
 TARGET = vol.Schema({vol.Required("kind"): vol.In(["hue", "shelly", "local"])}, extra=vol.ALLOW_EXTRA)
 BINDING = vol.Schema({
-    vol.Required("type"): vol.In(["double", "single", "switch"]),
-    vol.Required("inputs"): [vol.Coerce(int)],
+    vol.Required("type"): vol.In(["double", "single", "switch", "hue_button", "hue_motion"]),
+    vol.Optional("inputs", default=[]): [vol.Coerce(int)],
+    vol.Optional("sensor"): vol.Any(None, dict), vol.Optional("off_after"): vol.All(vol.Coerce(int), vol.Range(min=5, max=7200)),
+    vol.Optional("dark"): bool,
     vol.Optional("name"): str, vol.Optional("dim", default=True): bool,
     vol.Required("targets"): [TARGET], vol.Optional("scenes", default=[]): [vol.Any(str, dict)],
 }, extra=vol.ALLOW_EXTRA)
@@ -579,8 +581,9 @@ async def ws_fallback_always(hass: HomeAssistant, connection, msg) -> None:
 
 @websocket_api.require_admin
 @websocket_api.websocket_command({vol.Required("type"): "shelly_manager/fallback/test", vol.Required("mac"): str,
-                                  vol.Required("input"): int,
-                                  vol.Required("event"): vol.In(["single_push", "long_push", "btn_up"])})
+                                  vol.Optional("input"): int,
+                                  vol.Optional("event"): vol.In(["single_push", "long_push", "btn_up"]),
+                                  vol.Optional("binding"): int, vol.Optional("action"): vol.In(["on", "off", "up", "down"])})
 @websocket_api.async_response
 async def ws_fallback_test(hass: HomeAssistant, connection, msg) -> None:
     """Tastendruck im Script simulieren (ohne HA-Prüfung)."""
@@ -589,7 +592,10 @@ async def ws_fallback_test(hass: HomeAssistant, connection, msg) -> None:
     from .client import ShellyError
     from .fallback import FallbackError
     try:
-        res = await m.fallback.test(msg["mac"], msg["input"], msg["event"])
+        if "binding" in msg:
+            res = await m.fallback.test_action(msg["mac"], msg["binding"], msg.get("action", "on"))
+        else:
+            res = await m.fallback.test(msg["mac"], msg["input"], msg["event"])
     except (FallbackError, ShellyError) as err:
         connection.send_error(msg["id"], "fallback", str(err))
         return

@@ -1,5 +1,13 @@
 # Änderungen
 
+## Unveröffentlicht
+
+- **Fallback-Modus: Hue-Sensoren** – neue Belegungsarten »Hue-Dimmschalter« (Taste 1 ein/Szenen, 2/3 heller/dunkler, 4 aus) und »Hue-Bewegungsmelder« (ein bei Bewegung, aus nach einstellbarer Wartezeit, wahlweise nur bei Dunkelheit). Ist HA nicht erreichbar, fragt der Shelly die Sensoren reihum bei der Bridge ab und schaltet seinen Ausgang, andere Shellys oder Hue. Damit gehen jetzt auch Geräte ohne Eingänge (z. B. Steckdosen)
+- Fallback: Hue-Adresse einstellbar (leer = aus der Hue-Integration), Verbindungstest direkt vom Shelly
+- Fallback: Speichern der Belegungen hat »Dauerhaft aktiv« und die gemerkte WebSocket-Einstellung vergessen; der Stand am Gerät wird jetzt übernommen
+- Fallback: Abgleich der Scripts (neue Ziel-Adressen) robuster – Fehler werden protokolliert, ein Ziel ohne IP blockiert nichts mehr
+- Sicherungen: Script-Code wird vollständig ausgelesen (Umlaute an Teilstück-Grenzen)
+
 ## 0.3.0 – Sicherungen und Gerätewechsel
 
 Neuer Tab **»Sicherungen«** und ein Assistent, mit dem ein neuer Shelly ein altes Gerät ersetzt – auch ein anderes Modell, z. B. Plus Plug S → Plug M Gen3.
