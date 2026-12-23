@@ -6,6 +6,8 @@ Ablauf:
 - Der Manager erzeugt daraus ein Script (fallback_script.js + eingebettete Konfiguration) und lädt es hoch.
 - Herzschlag: HA schreibt einmal pro Minute einen Zeitstempel in den KVS des Shellys. Bleibt er aus,
   übernimmt das Script. Der Shelly fragt selbst nie nach – keine zusätzliche Last im Netz.
+- Hue-Dimmschalter und -Bewegungsmelder (fallback_sensors.js): nur solange HA weg ist, fragt der Shelly
+  die belegten Sensoren reihum bei der Bridge ab.
 - Ändert sich die IP eines Ziel-Shellys, wird das Script mit der neuen Adresse neu hochgeladen.
 """
 
