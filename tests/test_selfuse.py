@@ -88,6 +88,14 @@ def test_all_profiles_valid() -> None:
             assert su.profile(key, set(fl or ())) is not None
 
 
+def test_object_id() -> None:
+    slug = lambda t: t.lower().replace("ü", "u").replace(" ", "_")  # noqa: E731 – vereinfachtes slugify
+    assert su.object_id("Schlafzimmer", "Mac DSP", slug) == "schlafzimmer_mac_dsp_eigenverbrauch"
+    assert su.object_id("Schlafzimmer", "Schlafzimmer Mac DSP", slug) == "schlafzimmer_mac_dsp_eigenverbrauch"
+    assert su.object_id(None, "Wandschalter Tür", slug) == "wandschalter_tur_eigenverbrauch"
+    assert su.object_id("Bad", "", slug) is None
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

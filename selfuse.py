@@ -81,6 +81,16 @@ def profile(model_id: str | None, flags: set[str]) -> dict | None:
             "per_channel": ch, "multi": spec["multi"], "profile_id": key}
 
 
+def object_id(area: str | None, name: str | None, slugify, suffix: str = "eigenverbrauch") -> str | None:
+    """»<bereich>_<gerät>_eigenverbrauch« – den Bereich nicht doppeln, wenn der Name schon damit beginnt."""
+    name, area = (name or "").strip(), (area or "").strip()
+    if not name:
+        return None
+    if area and not name.casefold().startswith(area.casefold()):
+        name = f"{area} {name}"
+    return f"{slugify(name)}_{suffix}"
+
+
 def outputs_on(status: dict | None) -> int:
     return sum(1 for k, v in (status or {}).items()
                if k.startswith("switch:") and isinstance(v, dict) and v.get("output"))

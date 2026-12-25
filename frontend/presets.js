@@ -81,7 +81,8 @@ export function presetsView(panel) {
             panel.toast(res.enabled ? "Eigenverbrauch wird für alle Shellys angelegt" : "Eigenverbrauch-Sensoren entfernt", "ok");
           } }),
           h("span", {}, h("b", {}, "Für alle Shellys anlegen"),
-            h("div", { class: "muted" }, "Je Gerät ein Sensor »Eigenverbrauch« (W) und »Eigenverbrauch Energie« (kWh) am bestehenden Shelly-Gerät. " +
+            h("div", { class: "muted" }, "Je Gerät ein Sensor »Eigenverbrauch« (W) am bestehenden Shelly-Gerät – als Momentaufnahme ohne Statistik, " +
+              "Entity-ID immer »sensor.<bereich>_<gerät>_eigenverbrauch«. Dazu ein gemeinsamer Energiezähler »Eigenverbrauch Shellys Energie« (kWh). " +
               "Werte aus den Powercalc-Profilen, passend zu Eco-Modus, Bluetooth, LED usw.; ohne Profil die Obergrenze laut Hersteller (als Schätzwert markiert). " +
               "Die gemessene Leistung der Verbraucher bleibt unverändert. Einzelne Geräte: Entity in HA deaktivieren."))),
       ));

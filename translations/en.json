@@ -41,8 +41,8 @@
       "self_consumption": {
         "name": "Self consumption"
       },
-      "self_consumption_energy": {
-        "name": "Self consumption energy"
+      "self_consumption_total_energy": {
+        "name": "Shelly self consumption energy"
       }
     }
   }

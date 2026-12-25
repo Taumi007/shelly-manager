@@ -41,8 +41,8 @@
       "self_consumption": {
         "name": "Eigenverbrauch"
       },
-      "self_consumption_energy": {
-        "name": "Eigenverbrauch Energie"
+      "self_consumption_total_energy": {
+        "name": "Eigenverbrauch Shellys Energie"
       }
     }
   }
