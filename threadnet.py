@@ -29,26 +29,45 @@ def variant(app: str | None, title: str | None = "") -> str | None:
     return None
 
 
-def thread_alternative(slots: dict | None, alt: dict | None) -> dict | None:
-    """Thread-Variante aus Shelly.ListAlternatives (schon im Flash: {app: titel}) und sys.alt (herunterladbar).
+def alternatives(slots: dict | None, alt: dict | None, current: str | None = None) -> list[dict]:
+    """Andere Firmware-Varianten des Geräts – so ausgewählt wie im Webinterface.
 
-    Ergebnis: {"app", "title", "method", "params", "version"} oder None.
-    Shelly.SetAlternative {name} schaltet auf eine vorhandene Variante um, Shelly.InstallAlt {app, stage}
-    lädt sie herunter (beide nur im Webinterface verwendet, nicht in der API-Doku).
+    slots: Shelly.ListAlternatives ({app: titel}, schon im Flash), alt: sys.alt (herunterladbar, je Stufe).
+    Die laufende Variante (current = DeviceInfo.app) fehlt im Ergebnis. Steht eine Variante in sys.alt, nimmt das
+    Webinterface Shelly.InstallAlt {app, stage} (neueste Version); nur wenn sie allein im Flash liegt,
+    Shelly.SetAlternative {name}. Beide stehen nicht in der API-Doku.
+    Je Eintrag {"app", "title", "variant", "method", "params", "version"}.
     """
+    cur = (current or "").lower()
+    out: dict[str, dict] = {}
     for app, title in (slots or {}).items():
-        if variant(app, title if isinstance(title, str) else "") == "thread":
-            return {"app": app, "title": title, "method": "Shelly.SetAlternative", "params": {"name": app},
-                    "version": None}
-    for app, info in (alt or {}).items():
-        info = info or {}
-        if variant(app, f"{info.get('name', '')} {info.get('desc', '')}") != "thread":
+        if app.lower() == cur:
             continue
-        stage = "stable" if info.get("stable") else "beta" if info.get("beta") else None
+        title = title if isinstance(title, str) else ""
+        out[app] = {"app": app, "title": title or app, "variant": variant(app, title),
+                    "method": "Shelly.SetAlternative", "params": {"name": app}, "version": None}
+    for app, info in (alt or {}).items():
+        if app.lower() == cur:
+            continue
+        info = info or {}
+        stage = "stable" if (info.get("stable") or {}).get("version") else \
+            "beta" if (info.get("beta") or {}).get("version") else None
         if stage:
-            return {"app": app, "title": info.get("name") or app, "method": "Shelly.InstallAlt",
-                    "params": {"app": app, "stage": stage}, "version": (info.get(stage) or {}).get("version")}
-    return None
+            out[app] = {"app": app, "title": info.get("name") or (out.get(app) or {}).get("title") or app,
+                        "variant": variant(app, f"{info.get('name', '')} {info.get('desc', '')}"),
+                        "method": "Shelly.InstallAlt", "params": {"app": app, "stage": stage},
+                        "version": (info.get(stage) or {}).get("version")}
+    return list(out.values())
+
+
+def pick(alts: list[dict], kind: str) -> dict | None:
+    """Variante »thread«, »zigbee« oder »matter« (WLAN-Firmware mit Matter) aus alternatives()."""
+    return next((a for a in alts if a["variant"] == kind), None)
+
+
+def thread_alternative(slots: dict | None, alt: dict | None, current: str | None = None) -> dict | None:
+    """Thread-Variante (siehe alternatives()) oder None."""
+    return pick(alternatives(slots, alt, current), "thread")
 
 
 def parse_dataset(tlv_hex: str | None) -> dict[str, Any]:

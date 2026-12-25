@@ -62,14 +62,44 @@ export async function threadDialog(panel, mac) {
     if (act.set_host || st.on_thread) actions.push({ label: "IPv6 übernehmen", onclick: () => { run("set_host", hostInput.value.trim()); return false; } });
     if (act.commission) actions.push({ label: "In Matter einbinden", primary: true, onclick: () => { run("commission"); return false; } });
     if (st.on_thread && st.wifi_saved) actions.push({ label: "Zurück auf WLAN", onclick: () => { run("undo"); return false; } });
+    if (st.back?.matter) actions.push({ label: "Zurück zu Matter (WLAN) …", onclick: () => { askBack("matter"); return false; } });
+    if (st.back?.zigbee) actions.push({ label: "Auf Zigbee umstellen …", danger: true, onclick: () => { askBack("zigbee"); return false; } });
     dlg.setActions(actions);
   };
 
-  async function run(action, host) {
+  // Rückweg von der Thread-Firmware: Vorschau, was passiert, dann starten
+  function askBack(target) {
+    const fw = st.back[target];
+    const removeBox = h("input", { type: "checkbox", checked: true });
+    const lines = [
+      st.matter_device ? (target === "zigbee"
+        ? `Das Matter-Gerät »${st.matter_device.name}« wird aus HA entfernt (Zigbee kann kein Matter).`
+        : h("label", {}, removeBox, ` Matter-Gerät »${st.matter_device.name}« vorher entfernen und danach neu koppeln ` +
+          "(empfohlen: ob die Kopplung den Firmware-Wechsel übersteht, ist nicht dokumentiert)")) : null,
+      st.transport === "thread" ? "WLAN wird eingeschaltet, das Gerät startet neu und meldet sich per IPv4 – " +
+        "erst dann wird die Firmware heruntergeladen (über WLAN geht das viel schneller als über Thread)." : null,
+      `Neue Firmware: ${fw.title}${fw.version ? " " + fw.version : ""}.`,
+      target === "matter" ? "Danach ist es wieder ein normales WLAN-Gerät mit Matter, inklusive Skripten, BTHome und Bluetooth." : null,
+      target === "zigbee" ? (st.zigbee_join ? "Zum Schluss öffnet der Assistent die Zigbee-Kopplung (Zigbee2MQTT/ZHA) und schaltet Zigbee im Gerät ein."
+        : "Weder ZHA noch Zigbee2MQTT gefunden – die Kopplung musst du selbst öffnen.") : null,
+      target === "zigbee" ? "Im Zigbee-Modus ist das Gerät nicht mehr über WLAN erreichbar: Shelly-Integration und Shelly Manager " +
+        "verlieren es. Den alten Eintrag der Shelly-Integration kannst du danach löschen." : null,
+      st.transport === "thread" ? "Wichtig: Das gespeicherte WLAN muss stimmen. Sonst ist das Gerät nur noch mit langem Tastendruck " +
+        "(Werkseinstellungen) zurückzuholen." : null,
+    ].filter(Boolean);
+    dlg.setBody(h("div", { class: "form" }, h("p", {}, h("b", {}, target === "zigbee" ? "Auf Zigbee umstellen" : "Zurück zu Matter über WLAN")),
+      h("ul", { class: "small" }, lines.map((l) => h("li", {}, l)))));
+    dlg.setActions([
+      { label: "Abbrechen", onclick: () => { draw(); return false; } },
+      { label: "Starten", danger: true, onclick: () => { run(`to_${target}`, null, { matter_remove: target === "zigbee" || removeBox.checked }); return false; } },
+    ]);
+  }
+
+  async function run(action, host, extra = {}) {
     const opId = newOpId();
     let steps;
     try {
-      ({ steps } = await panel.hass.callWS({ type: "shelly_manager/thread/start", mac, action, op_id: opId, ...(host ? { host } : {}) }));
+      ({ steps } = await panel.hass.callWS({ type: "shelly_manager/thread/start", mac, action, op_id: opId, ...(host ? { host } : {}), ...extra }));
     } catch (err) {
       dlg.setBody(h("p", { class: "sev-error" }, String(err.message ?? err)));
       dlg.setActions([{ label: "Schließen" }]);
@@ -77,7 +107,9 @@ export async function threadDialog(panel, mac) {
     }
     const prog = progressList(panel, steps);
     dlg.setBody(h("div", {}, h("p", { class: "small muted" }, action === "switch"
-      ? "Umstellung läuft. Nach dem Neustart meldet sich das Gerät über den Border Router – das kann einige Minuten dauern." : "Läuft …"), prog.el));
+      ? "Umstellung läuft. Nach dem Neustart meldet sich das Gerät über den Border Router – das kann einige Minuten dauern."
+      : action.startsWith("to_") ? "Läuft – mit zwei Neustarts und dem Firmware-Download dauert das einige Minuten. " +
+        "Du kannst den Dialog schließen, der Ablauf läuft weiter." : "Läuft …"), prog.el));
     dlg.setActions([{ label: "Im Hintergrund weiterlaufen lassen" }]);
     let done = 0;
     let bad = 0;

@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.helpers import device_registry as dr
 
 from . import client
-from .threadnet import assess, parse_dataset, routable_ip6, same_ip, thread_alternative
+from .threadnet import alternatives, assess, parse_dataset, pick, routable_ip6, same_ip, thread_alternative
 
 if TYPE_CHECKING:
     from .inventory import Manager
@@ -41,6 +41,18 @@ STEP_LABELS = {
     "undo": {"wifi": "WLAN wieder einschalten (schaltet Thread ab)",
              "reboot": "Gerät neu starten"},
 }
+_BACK = {"check": "Ziel-Firmware und gespeichertes WLAN prüfen",
+         "unmatter": "Aus dem Matter-Netz von HA entfernen",
+         "wifi": "WLAN wieder einschalten (schaltet Thread ab)",
+         "reboot": "Gerät neu starten",
+         "find": "Gerät im WLAN finden (IPv4)",
+         "host": "Shelly-Integration auf IPv4 umstellen",
+         "install": "Firmware-Variante wechseln",
+         "wait": "Warten, bis das Gerät mit der neuen Firmware zurück ist"}
+STEP_LABELS["to_matter"] = {**_BACK, "matter": "Matter-Kopplung prüfen bzw. neu über den Matter-Server koppeln"}
+STEP_LABELS["to_zigbee"] = {**_BACK, "unmatter": "Aus dem Matter-Netz von HA entfernen (Zigbee kann kein Matter)",
+                            "pair": "Zigbee-Kopplung öffnen und Zigbee im Gerät einschalten"}
+BACK_TARGET = {"to_matter": "matter", "to_zigbee": "zigbee"}
 
 
 class ThreadAssist:
@@ -131,10 +143,14 @@ class ThreadAssist:
             reachable = s["thread_cfg"] is not None or info is not None
             if s["thread_cfg"] is not None:
                 s["thread_status"] = await self._try(mac, "Thread.GetStatus")
-            if reachable and s["thread_cfg"] is None:
+            if reachable:
                 sys_st = await self._try(mac, "Sys.GetStatus") or {}
                 slots = await self._try(mac, "Shelly.ListAlternatives")
-                s["thread_alt"] = thread_alternative(slots, sys_st.get("alt"))
+                app = dev.get("app") or ((dev.get("cache") or {}).get("info") or {}).get("app")
+                if not app:
+                    app = (await self._try(mac, "Shelly.GetDeviceInfo") or {}).get("app")
+                s["alts"] = alternatives(slots, sys_st.get("alt"), app)
+                s["thread_alt"] = pick(s["alts"], "thread") if s["thread_cfg"] is None else None
             if reachable:
                 s["wifi_cfg"] = await self._try(mac, "WiFi.GetConfig")
                 s["matter_cfg"] = await self._try(mac, "Matter.GetConfig")
@@ -157,6 +173,10 @@ class ThreadAssist:
             "matter_device": s.get("matter_device"),
             "wifi_saved": bool((wifi.get("sta") or {}).get("ssid") or self._mem(mac).get("wifi_before")),
             "has_code": bool(self._mem(mac).get("code")),
+            # Rückweg von der Thread-Firmware: WLAN-Firmware mit Matter oder Zigbee-Firmware
+            "back": {k: {"title": a["title"], "version": a.get("version")}
+                     for k in ("matter", "zigbee") if (a := pick(s.get("alts") or [], k)) and s.get("thread_cfg") is not None},
+            "zigbee_join": self._zigbee_join() is not None,
             **result,
         }
 
@@ -168,21 +188,23 @@ class ThreadAssist:
         return mem["code"]
 
     # ── Abläufe ───────────────────────────────────────────────────────────────
-    def start(self, mac: str, action: str, op_id: str | None, host: str | None = None) -> list[str]:
+    def start(self, mac: str, action: str, op_id: str | None, host: str | None = None,
+              matter_remove: bool = True) -> list[str]:
         mac = mac.upper()
         order = list(STEP_LABELS[action])
         self.m.busy[mac] = "running"
         self.m.emit({"kind": "progress", "busy": dict(self.m.busy)})
-        self.m._spawn(self._run(mac, action, order, op_id, host))
+        ctx: dict[str, Any] = {"host": host, "target": BACK_TARGET.get(action), "matter_remove": matter_remove}
+        self.m._spawn(self._run(mac, action, order, op_id, ctx))
         return order
 
-    async def _run(self, mac: str, action: str, order: list[str], op_id: str | None, host: str | None) -> None:
-        ctx: dict[str, Any] = {"host": host}
+    async def _run(self, mac: str, action: str, order: list[str], op_id: str | None, ctx: dict[str, Any]) -> None:
+        prefix = "back" if action in BACK_TARGET else action
         try:
             for i, step in enumerate(order):
                 self.m.emit_op(op_id, step, "running")
                 try:
-                    note = await getattr(self, f"_{action}_{step}")(mac, ctx)
+                    note = await getattr(self, f"_{prefix}_{step}")(mac, ctx)
                     self.m.emit_op(op_id, step, "done", note)
                 except Exception as err:  # noqa: BLE001 – Ergebnis pro Schritt
                     _LOGGER.warning("Thread-Assistent %s, %s/%s: %s", mac, action, step, err)
@@ -211,7 +233,8 @@ class ThreadAssist:
     async def _firmware_install(self, mac: str, ctx: dict) -> str | None:
         sys_st = await self._call(mac, "Sys.GetStatus")
         slots = await self._try(mac, "Shelly.ListAlternatives")
-        alt = thread_alternative(slots, sys_st.get("alt"))
+        app = (await self._call(mac, "Shelly.GetDeviceInfo")).get("app")
+        alt = thread_alternative(slots, sys_st.get("alt"), app)
         if alt is None:
             raise client.ShellyError("das Gerät bietet keine Thread-Firmware an")
         ctx["fw_before"] = (await self._call(mac, "Shelly.GetDeviceInfo")).get("ver")
@@ -348,3 +371,160 @@ class ThreadAssist:
     async def _undo_reboot(self, mac: str, ctx: dict) -> str | None:
         await self._call(mac, "Shelly.Reboot")
         return "die Shelly-Integration findet das Gerät per mDNS wieder unter IPv4"
+
+    # ── Zurück zu Matter (WLAN-Firmware) oder Zigbee ──────────────────────────
+    # Reihenfolge: erst aus Matter lösen (solange das Gerät noch über Thread erreichbar ist), dann WLAN an,
+    # Neustart, Gerät per IPv4 finden – und erst dann die Firmware wechseln: der Download läuft so über
+    # WLAN statt über das langsame Thread.
+    def _zigbee_join(self) -> tuple[str, str, dict] | None:
+        """Wie sich die Zigbee-Kopplung öffnen lässt: ZHA (zha.permit) oder Zigbee2MQTT (Permit-join-Schalter)."""
+        if self.hass.config_entries.async_loaded_entries("zha"):
+            return ("zha", "permit", {"duration": 254})
+        from homeassistant.helpers import entity_registry as er
+        for ent in er.async_get(self.hass).entities.values():
+            if ent.platform == "mqtt" and ent.domain == "switch" and ent.entity_id.endswith("_permit_join"):
+                return ("switch", "turn_on", {"entity_id": ent.entity_id})
+        return None
+
+    async def _back_check(self, mac: str, ctx: dict) -> str | None:
+        host = self._host(mac)[0]
+        ctx["old_host"] = host
+        ctx["was_thread"] = client.is_ipv6(host)
+        sys_st = await self._call(mac, "Sys.GetStatus")
+        slots = await self._try(mac, "Shelly.ListAlternatives")
+        app = (await self._call(mac, "Shelly.GetDeviceInfo")).get("app")
+        alt = pick(alternatives(slots, sys_st.get("alt"), app), ctx["target"])
+        if alt is None:
+            raise client.ShellyError(f"das Gerät bietet keine {ctx['target'].capitalize()}-Firmware an")
+        ctx["alt"] = alt
+        if ctx["was_thread"]:
+            wifi = await self._call(mac, "WiFi.GetConfig")
+            if not (wifi.get("sta") or {}).get("ssid") and not (wifi.get("sta1") or {}).get("ssid"):
+                raise client.ShellyError("kein WLAN im Gerät gespeichert – ohne WLAN wäre es danach nicht mehr erreichbar")
+        return f"{alt['title']}" + (f" {alt['version']}" if alt.get("version") else "")
+
+    async def _back_unmatter(self, mac: str, ctx: dict) -> str | None:
+        adapter = self._matter()
+        if adapter is None:
+            return "Matter-Integration nicht geladen – nichts zu tun"
+        host = self._host(mac)[0]
+        ts = await self._try(mac, "Thread.GetStatus") or {}
+        ds = parse_dataset(await self._dataset())
+        ips = routable_ip6(ts.get("ip6"), ds.get("mesh_local_prefix")) or ([host] if client.is_ipv6(host) else [])
+        found = await self._matter_by_ip(ips)
+        if ctx["target"] == "matter" and not ctx.get("matter_remove"):
+            ctx["matter_old"] = found
+            return "bleibt – wird nach dem Wechsel geprüft"
+        if not found:
+            return "kein zugehöriges Matter-Gerät in HA gefunden"
+        # Der Matter-Server meldet das Gerät aus seinem Netz ab (RemoveFabric) und entfernt es aus HA
+        await adapter.matter_client.remove_node(found["node_id"])
+        self._mem(mac).pop("matter_device", None)
+        ctx["matter_removed"] = found
+        left = (await self._try(mac, "Matter.GetStatus") or {}).get("num_fabrics")
+        return f"{found['name']} (Knoten {found['node_id']})" + (f" – noch in {left} anderen Matter-Netz(en)" if left else "")
+
+    async def _back_wifi(self, mac: str, ctx: dict) -> str | None:
+        if not ctx["was_thread"]:
+            return "nicht nötig – schon im WLAN"
+        await self._call(mac, "WiFi.SetConfig", {"config": {"sta": {"enable": True}}})
+        return None
+
+    async def _back_reboot(self, mac: str, ctx: dict) -> str | None:
+        if not ctx["was_thread"]:
+            return "nicht nötig"
+        try:
+            await self._call(mac, "Shelly.Reboot")
+        except client.ShellyError:
+            pass  # die Antwort geht beim Neustart manchmal verloren
+        return None
+
+    async def _back_find(self, mac: str, ctx: dict) -> str | None:
+        if not ctx["was_thread"]:
+            return "nicht nötig"
+        deadline = time.monotonic() + FIND_TIMEOUT
+        while time.monotonic() < deadline:
+            await asyncio.sleep(10)
+            host, _ = self._host(mac)
+            if host and not client.is_ipv6(host) and not same_ip(host, ctx["old_host"]):
+                ctx["host"] = host
+                return host  # die Shelly-Integration hat es per mDNS schon selbst gefunden
+            disc = (self.m.data.get("discovered") or {}).get(mac) or {}
+            dh = disc.get("host")
+            if dh and not client.is_ipv6(dh):
+                data = await client.probe(self.m.session, dh)
+                if data and (data.get("mac") or "").upper() == mac:
+                    ctx["host"] = dh
+                    return dh
+        raise client.ShellyError("im WLAN nicht gefunden – stimmt das gespeicherte WLAN? Notfalls Taste am Gerät "
+                                 "lange drücken (Werkseinstellungen) und neu einrichten")
+
+    async def _back_host(self, mac: str, ctx: dict) -> str | None:
+        if not ctx["was_thread"]:
+            return "nicht nötig"
+        return await self._set_host_host(mac, ctx)
+
+    async def _back_install(self, mac: str, ctx: dict) -> str | None:
+        alt = ctx["alt"]
+        await self._call(mac, alt["method"], alt["params"])
+        return f"{alt['title']}" + (f" {alt['version']}" if alt.get("version") else "")
+
+    async def _back_wait(self, mac: str, ctx: dict) -> str | None:
+        app = ctx["alt"]["app"]
+        await asyncio.sleep(20)
+        deadline = time.monotonic() + FIND_TIMEOUT
+        while time.monotonic() < deadline:
+            info = await self._try(mac, "Shelly.GetDeviceInfo") or {}
+            if info.get("app") == app:
+                ctx["back_reachable"] = True
+                return f"{app} {info.get('ver') or ''}".strip()
+            await asyncio.sleep(10)
+        if ctx["target"] == "zigbee":
+            ctx["back_reachable"] = False
+            return "über WLAN nicht mehr erreichbar – vermutlich schon im Zigbee-Modus"
+        raise client.ShellyError(f"Gerät ist nach dem Wechsel nicht mit {app} zurück")
+
+    async def _back_matter(self, mac: str, ctx: dict) -> str | None:
+        st = await self._call(mac, "Matter.GetStatus")
+        if st.get("num_fabrics") and not ctx.get("matter_removed"):
+            return f"Kopplung erhalten ({st['num_fabrics']} Matter-Netz(e))"
+        adapter = self._matter()
+        if adapter is None:
+            return "Matter-Integration nicht geladen – Kopplung entfällt"
+        # Kopplung ging verloren oder wurde entfernt: neu über WLAN koppeln (gleiche Schritte wie »In Matter einbinden«)
+        if ctx.get("matter_old"):
+            try:  # der alte Knoten ist tot – aus HA entfernen, sonst bleibt ein Geistergerät
+                await adapter.matter_client.remove_node(ctx["matter_old"]["node_id"])
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.debug("alten Matter-Knoten entfernen: %s", err)
+        await self._commission_enable(mac, ctx)
+        await self._commission_window(mac, ctx)
+        await self._commission_code(mac, ctx)
+        return await self._commission_commission(mac, ctx)
+
+    async def _back_pair(self, mac: str, ctx: dict) -> str | None:
+        notes = []
+        join = self._zigbee_join()
+        if join:
+            await self.hass.services.async_call(join[0], join[1], join[2], blocking=True)
+            notes.append("Kopplung in " + ("ZHA" if join[0] == "zha" else "Zigbee2MQTT") + " offen (ca. 4 min)")
+        else:
+            notes.append("weder ZHA noch Zigbee2MQTT gefunden – Kopplung dort selbst öffnen")
+        if ctx.get("back_reachable") is False:
+            return "; ".join(notes)
+        cfg = await self._try(mac, "Zigbee.GetConfig")
+        if cfg is None:
+            notes.append("Zigbee-Einstellungen nicht lesbar")
+        elif not cfg.get("enable"):
+            res = await self._call(mac, "Zigbee.SetConfig", {"config": {"enable": True}})
+            notes.append("Zigbee eingeschaltet")
+            if (res or {}).get("restart_required"):
+                try:
+                    await self._call(mac, "Shelly.Reboot")
+                except client.ShellyError:
+                    pass
+                notes.append("Gerät startet neu und meldet sich im Zigbee-Netz")
+        else:
+            await self._try(mac, "Zigbee.StartNetworkSteering")
+            notes.append("Gerät sucht das Zigbee-Netz")
+        return "; ".join(notes)

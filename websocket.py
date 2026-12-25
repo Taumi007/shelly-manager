@@ -812,8 +812,10 @@ async def ws_thread_code(hass: HomeAssistant, connection, msg) -> None:
 
 @websocket_api.require_admin
 @websocket_api.websocket_command({vol.Required("type"): "shelly_manager/thread/start", vol.Required("mac"): str,
-                                  vol.Required("action"): vol.In(["firmware", "switch", "set_host", "commission", "undo"]),
-                                  vol.Optional("host"): str, vol.Optional("op_id"): str})
+                                  vol.Required("action"): vol.In(["firmware", "switch", "set_host", "commission", "undo",
+                                                                  "to_matter", "to_zigbee"]),
+                                  vol.Optional("host"): str, vol.Optional("op_id"): str,
+                                  vol.Optional("matter_remove", default=True): bool})
 @callback
 def ws_thread_start(hass: HomeAssistant, connection, msg) -> None:
     if (m := _manager(hass, connection, msg)) is None:
@@ -822,7 +824,7 @@ def ws_thread_start(hass: HomeAssistant, connection, msg) -> None:
         connection.send_error(msg["id"], "busy", "Gerät wird gerade bearbeitet")
         return
     from .thread import STEP_LABELS
-    order = m.thread.start(msg["mac"], msg["action"], msg.get("op_id"), msg.get("host"))
+    order = m.thread.start(msg["mac"], msg["action"], msg.get("op_id"), msg.get("host"), msg["matter_remove"])
     connection.send_result(msg["id"], {"steps": [{"id": s, "label": STEP_LABELS[msg["action"]][s]} for s in order]})
 
 

@@ -85,11 +85,31 @@ def test_variant_and_alternative() -> None:
     a = tn.thread_alternative(None, alt2)
     assert a["method"] == "Shelly.InstallAlt" and a["params"] == {"app": "Mini1PMG4TH", "stage": "beta"}
     assert a["version"] == "2.3.0-beta2"
-    # schon im Flash: umschalten statt herunterladen
-    a = tn.thread_alternative({"Mini1PMG4TH": "Matter over Thread"}, alt2)
+    # nur im Flash: umschalten statt herunterladen; steht sie auch in sys.alt, lädt das Webinterface neu
+    a = tn.thread_alternative({"Mini1PMG4TH": "Matter over Thread"}, {})
     assert a["method"] == "Shelly.SetAlternative" and a["params"] == {"name": "Mini1PMG4TH"}
+    assert tn.thread_alternative({"Mini1PMG4TH": "x"}, alt2)["method"] == "Shelly.InstallAlt"
+    # die laufende Variante zählt nicht
+    assert tn.thread_alternative({"Mini1PMG4TH": "x"}, alt2, current="Mini1PMG4TH") is None
     r = tn.assess({"model_id": "S4SW-001P8EU", "reachable": True, "thread_cfg": None, "thread_alt": a, "ha_dataset": {}})
     assert {x["id"]: x["action"] for x in r["steps"]}["firmware"] == "firmware"
+
+
+def test_back_alternatives() -> None:
+    # sys.alt eines Mini 1PM Gen4 auf der Thread-Firmware (Mini1PMG4TH)
+    alt = {"Mini1PMG4": {"name": "Shelly Mini 1 PM Gen4", "desc": "Shelly Mini 1 PM Gen4 with Matter",
+                         "beta": {"version": "2.3.0-beta1"}, "stable": {"version": "2.2.2"}},
+           "Mini1PMG4ZB": {"name": "Shelly Mini 1 PM Gen4", "desc": "Shelly Mini 1 PM Gen4 with Zigbee",
+                           "stable": {"version": "2.2.2"}}}
+    alts = tn.alternatives({}, alt)
+    m, z = tn.pick(alts, "matter"), tn.pick(alts, "zigbee")
+    assert m["params"] == {"app": "Mini1PMG4", "stage": "stable"} and m["version"] == "2.2.2"
+    assert z["method"] == "Shelly.InstallAlt" and z["params"] == {"app": "Mini1PMG4ZB", "stage": "stable"}
+    assert tn.pick(alts, "thread") is None
+    # ListAlternatives liefert auch die laufende Variante mit – sie wird ausgelassen
+    alts = tn.alternatives({"Mini1PMG4TH": "Thread", "Mini1PMG4ZB": "Zigbee"}, alt, current="Mini1PMG4TH")
+    assert {a["app"] for a in alts} == {"Mini1PMG4", "Mini1PMG4ZB"}
+    assert tn.pick(alts, "zigbee")["method"] == "Shelly.InstallAlt"
 
 
 if __name__ == "__main__":
