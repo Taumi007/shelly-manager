@@ -813,9 +813,10 @@ async def ws_thread_code(hass: HomeAssistant, connection, msg) -> None:
 @websocket_api.require_admin
 @websocket_api.websocket_command({vol.Required("type"): "shelly_manager/thread/start", vol.Required("mac"): str,
                                   vol.Required("action"): vol.In(["firmware", "switch", "set_host", "commission", "undo",
-                                                                  "to_matter", "to_zigbee"]),
+                                                                  "to_matter", "to_zigbee", "zigbee"]),
                                   vol.Optional("host"): str, vol.Optional("op_id"): str,
-                                  vol.Optional("matter_remove", default=True): bool})
+                                  vol.Optional("matter_remove", default=True): bool,
+                                  vol.Optional("zigbee_via"): vol.In(["hue", "zha", "z2m", "none"])})
 @callback
 def ws_thread_start(hass: HomeAssistant, connection, msg) -> None:
     if (m := _manager(hass, connection, msg)) is None:
@@ -824,8 +825,22 @@ def ws_thread_start(hass: HomeAssistant, connection, msg) -> None:
         connection.send_error(msg["id"], "busy", "Gerät wird gerade bearbeitet")
         return
     from .thread import STEP_LABELS
-    order = m.thread.start(msg["mac"], msg["action"], msg.get("op_id"), msg.get("host"), msg["matter_remove"])
+    order = m.thread.start(msg["mac"], msg["action"], msg.get("op_id"), msg.get("host"), msg["matter_remove"],
+                           msg.get("zigbee_via"))
     connection.send_result(msg["id"], {"steps": [{"id": s, "label": STEP_LABELS[msg["action"]][s]} for s in order]})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "shelly_manager/thread/hue_shellys"})
+@websocket_api.async_response
+async def ws_thread_hue_shellys(hass: HomeAssistant, connection, msg) -> None:
+    """Shellys, die per Zigbee an der Hue Bridge angemeldet sind."""
+    if (m := _manager(hass, connection, msg)) is None:
+        return
+    from . import client as _c
+    try:
+        connection.send_result(msg["id"], {"devices": await m.thread.hue_shellys()})
+    except _c.ShellyError as err:
+        connection.send_error(msg["id"], "hue", str(err))
 
 
 MAPPING = vol.Schema({str: str})
@@ -1166,5 +1181,5 @@ def async_register_commands(hass: HomeAssistant) -> None:
                 ws_virtual_deploy, ws_virtual_sensor, ws_virtual_remove, ws_virtual_state, ws_virtual_diag,
                 ws_backups_list, ws_backups_get, ws_backups_create, ws_backups_delete, ws_backups_import,
                 ws_migrate_preview, ws_migrate_start, ws_migrate_cancel, ws_fallback_hue_set, ws_fallback_hue_check, ws_selfuse_set,
-                ws_thread_state, ws_thread_code, ws_thread_start):
+                ws_thread_state, ws_thread_code, ws_thread_start, ws_thread_hue_shellys):
         websocket_api.async_register_command(hass, cmd)

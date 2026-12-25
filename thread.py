@@ -51,7 +51,8 @@ _BACK = {"check": "Ziel-Firmware und gespeichertes WLAN prüfen",
          "wait": "Warten, bis das Gerät mit der neuen Firmware zurück ist"}
 STEP_LABELS["to_matter"] = {**_BACK, "matter": "Matter-Kopplung prüfen bzw. neu über den Matter-Server koppeln"}
 STEP_LABELS["to_zigbee"] = {**_BACK, "unmatter": "Aus dem Matter-Netz von HA entfernen (Zigbee kann kein Matter)",
-                            "pair": "Zigbee-Kopplung öffnen und Zigbee im Gerät einschalten"}
+                            "pair": "Zigbee einschalten, Anmeldung öffnen und im Zigbee-Netz anmelden"}
+STEP_LABELS["zigbee"] = {"pair": "Zigbee einschalten, Anmeldung öffnen und im Zigbee-Netz anmelden"}
 BACK_TARGET = {"to_matter": "matter", "to_zigbee": "zigbee"}
 
 
@@ -155,6 +156,9 @@ class ThreadAssist:
                 s["wifi_cfg"] = await self._try(mac, "WiFi.GetConfig")
                 s["matter_cfg"] = await self._try(mac, "Matter.GetConfig")
                 s["matter_status"] = await self._try(mac, "Matter.GetStatus") if s["matter_cfg"] else None
+                zc = await self._try(mac, "Zigbee.GetConfig")
+                if zc is not None:
+                    s["zigbee_status"] = {"enable": zc.get("enable"), **(await self._try(mac, "Zigbee.GetStatus") or {})}
         s["reachable"] = reachable
         ds = parse_dataset(await self._dataset())
         s["ha_dataset"] = ds
@@ -175,8 +179,11 @@ class ThreadAssist:
             "has_code": bool(self._mem(mac).get("code")),
             # Rückweg von der Thread-Firmware: WLAN-Firmware mit Matter oder Zigbee-Firmware
             "back": {k: {"title": a["title"], "version": a.get("version")}
-                     for k in ("matter", "zigbee") if (a := pick(s.get("alts") or [], k)) and s.get("thread_cfg") is not None},
+                     for k in ("matter", "zigbee") if (a := pick(s.get("alts") or [], k))},
             "zigbee_join": self._zigbee_join() is not None,
+            "zigbee_joins": {k: v["label"] for k, v in self._zigbee_joins().items()},
+            # Gerät hat schon die Zigbee-Firmware (Zigbee-Komponente vorhanden)
+            "zigbee": s.get("zigbee_status"),
             **result,
         }
 
@@ -189,17 +196,18 @@ class ThreadAssist:
 
     # ── Abläufe ───────────────────────────────────────────────────────────────
     def start(self, mac: str, action: str, op_id: str | None, host: str | None = None,
-              matter_remove: bool = True) -> list[str]:
+              matter_remove: bool = True, zigbee_via: str | None = None) -> list[str]:
         mac = mac.upper()
         order = list(STEP_LABELS[action])
         self.m.busy[mac] = "running"
         self.m.emit({"kind": "progress", "busy": dict(self.m.busy)})
-        ctx: dict[str, Any] = {"host": host, "target": BACK_TARGET.get(action), "matter_remove": matter_remove}
+        ctx: dict[str, Any] = {"host": host, "target": BACK_TARGET.get(action), "matter_remove": matter_remove,
+                               "zigbee_via": zigbee_via}
         self.m._spawn(self._run(mac, action, order, op_id, ctx))
         return order
 
     async def _run(self, mac: str, action: str, order: list[str], op_id: str | None, ctx: dict[str, Any]) -> None:
-        prefix = "back" if action in BACK_TARGET else action
+        prefix = "back" if action in BACK_TARGET or action == "zigbee" else action
         try:
             for i, step in enumerate(order):
                 self.m.emit_op(op_id, step, "running")
@@ -382,15 +390,71 @@ class ThreadAssist:
     # Reihenfolge: erst aus Matter lösen (solange das Gerät noch über Thread erreichbar ist), dann WLAN an,
     # Neustart, Gerät per IPv4 finden – und erst dann die Firmware wechseln: der Download läuft so über
     # WLAN statt über das langsame Thread.
-    def _zigbee_join(self) -> tuple[str, str, dict] | None:
-        """Wie sich die Zigbee-Kopplung öffnen lässt: ZHA (zha.permit) oder Zigbee2MQTT (Permit-join-Schalter)."""
+    def _zigbee_joins(self) -> dict[str, dict]:
+        """Wo sich ein Zigbee-Gerät anmelden kann: Hue Bridge, ZHA, Zigbee2MQTT (Permit-join-Schalter)."""
+        out: dict[str, dict] = {}
+        bridge = self.m.fallback.hue_bridge() if self.m.fallback else None
+        if bridge:
+            out["hue"] = {"label": f"Hue Bridge ({bridge['title']})"}
         if self.hass.config_entries.async_loaded_entries("zha"):
-            return ("zha", "permit", {"duration": 254})
+            out["zha"] = {"label": "ZHA", "service": ("zha", "permit", {"duration": 254})}
         from homeassistant.helpers import entity_registry as er
         for ent in er.async_get(self.hass).entities.values():
             if ent.platform == "mqtt" and ent.domain == "switch" and ent.entity_id.endswith("_permit_join"):
-                return ("switch", "turn_on", {"entity_id": ent.entity_id})
-        return None
+                out["z2m"] = {"label": "Zigbee2MQTT", "service": ("switch", "turn_on", {"entity_id": ent.entity_id})}
+                break
+        return out
+
+    def _zigbee_join(self):  # für state(): gibt es überhaupt ein Ziel?
+        return next(iter(self._zigbee_joins()), None)
+
+    async def _hue(self, method: str, path: str, body: dict | None = None) -> Any:
+        """CLIP v2 der Hue Bridge (Adresse und Schlüssel wie im Fallback-Modus)."""
+        import aiohttp
+        bridge = self.m.fallback.hue_bridge()
+        if bridge is None:
+            raise client.ShellyError("Hue-Integration nicht geladen")
+        url = f"https://{bridge['host']}/clip/v2/resource/{path}"
+        try:
+            async with self.m.session.request(method, url, json=body, ssl=False,
+                                              headers={"hue-application-key": bridge["key"]},
+                                              timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                data = await resp.json(content_type=None)
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
+            raise client.ShellyError(f"Hue Bridge nicht erreichbar: {err}") from err
+        if data.get("errors"):
+            raise client.ShellyError("Hue Bridge: " + "; ".join(e.get("description", "") for e in data["errors"]))
+        return data.get("data") or []
+
+    async def hue_shellys(self) -> list[dict]:
+        """Shelly-Geräte, die an der Hue Bridge angemeldet sind (Zigbee)."""
+        devices = await self._hue("GET", "device")
+        zc = {z["owner"]["rid"]: z for z in await self._hue("GET", "zigbee_connectivity") if z.get("owner")}
+        out = []
+        for d in devices:
+            pd = d.get("product_data") or {}
+            if "shelly" not in f"{pd.get('manufacturer_name', '')} {pd.get('product_name', '')} {pd.get('model_id', '')}".lower():
+                continue
+            z = zc.get(d["id"]) or {}
+            out.append({"id": d["id"], "name": (d.get("metadata") or {}).get("name"), "model": pd.get("model_id"),
+                        "product": pd.get("product_name"), "manufacturer": pd.get("manufacturer_name"),
+                        "sw": pd.get("software_version"), "zigbee_status": z.get("status"), "mac": z.get("mac_address"),
+                        "services": sorted({sv.get("rtype") for sv in d.get("services") or []})})
+        return out
+
+    async def _open_join(self, via: str) -> str:
+        joins = self._zigbee_joins()
+        if via not in joins:
+            raise client.ShellyError(f"{via}: nicht verfügbar")
+        if via == "hue":
+            disc = await self._hue("GET", "zigbee_device_discovery")
+            if not disc:
+                raise client.ShellyError("Hue Bridge bietet keine Gerätesuche an")
+            await self._hue("PUT", f"zigbee_device_discovery/{disc[0]['id']}", {"action": {"action_type": "search"}})
+        else:
+            dom, svc, data = joins[via]["service"]
+            await self.hass.services.async_call(dom, svc, data, blocking=True)
+        return joins[via]["label"]
 
     def _ipv4_candidates(self, mac: str) -> list[str]:
         """Wo das Gerät im WLAN sein könnte: mDNS-Fund des Managers und UniFi (kennt die IP oft schneller)."""
@@ -428,6 +492,11 @@ class ThreadAssist:
         if alt is None:
             raise client.ShellyError(f"das Gerät bietet keine {ctx['target'].capitalize()}-Firmware an")
         ctx["alt"] = alt
+        if ctx["target"] == "zigbee" and (ctx.get("zigbee_via") or self._zigbee_join()) == "hue":
+            try:  # was schon an der Bridge hängt, um das neue Gerät danach zu erkennen
+                ctx["hue_before"] = [d["id"] for d in await self.hue_shellys()]
+            except client.ShellyError:
+                pass
         if ctx["was_thread"]:
             wifi = await self._call(mac, "WiFi.GetConfig")
             if not (wifi.get("sta") or {}).get("ssid") and not (wifi.get("sta1") or {}).get("ssid"):
@@ -532,26 +601,34 @@ class ThreadAssist:
                                      "trotzdem normal über die Shelly-Integration") from err
 
     async def _back_pair(self, mac: str, ctx: dict) -> str | None:
+        # Reihenfolge: erst Zigbee im Gerät an (ggf. Neustart), dann die Anmeldung öffnen, dann suchen lassen –
+        # sonst ist das Suchfenster (Hue: ca. 1 min) schon zu, wenn das Gerät sucht.
         notes = []
-        join = self._zigbee_join()
-        if join:
-            await self.hass.services.async_call(join[0], join[1], join[2], blocking=True)
-            notes.append("Kopplung in " + ("ZHA" if join[0] == "zha" else "Zigbee2MQTT") + " offen (ca. 4 min)")
-        else:
-            notes.append("weder ZHA noch Zigbee2MQTT gefunden – Kopplung dort selbst öffnen")
-        cfg = await self._try(mac, "Zigbee.GetConfig")
-        if cfg is None:
-            notes.append("Zigbee-Einstellungen nicht lesbar")
-        elif not cfg.get("enable"):
+        cfg = await self._call(mac, "Zigbee.GetConfig")
+        if not cfg.get("enable"):
             res = await self._call(mac, "Zigbee.SetConfig", {"config": {"enable": True}})
             notes.append("Zigbee eingeschaltet")
             if (res or {}).get("restart_required"):
-                try:
-                    await self._call(mac, "Shelly.Reboot")
-                except client.ShellyError:
-                    pass
-                notes.append("Gerät startet neu und meldet sich im Zigbee-Netz – WLAN bleibt an")
+                await self._reboot_and_wait(mac)
+        via = ctx.get("zigbee_via") or self._zigbee_join()
+        if via and via != "none":
+            notes.append("Anmeldung offen: " + await self._open_join(via))
         else:
-            await self._try(mac, "Zigbee.StartNetworkSteering")
-            notes.append("Gerät sucht das Zigbee-Netz")
-        return "; ".join(notes)
+            notes.append("kein Zigbee-Netz gewählt – Anmeldung selbst öffnen")
+        await self._try(mac, "Zigbee.StartNetworkSteering")
+        state = None
+        deadline = time.monotonic() + 150
+        while time.monotonic() < deadline:
+            await asyncio.sleep(5)
+            st = await self._try(mac, "Zigbee.GetStatus") or {}
+            state = st.get("network_state")
+            if state == "joined":
+                break
+        notes.append(f"Zigbee: {state or 'unbekannt'}")
+        if via == "hue" and state == "joined":
+            await asyncio.sleep(10)
+            found = [d for d in await self.hue_shellys() if not ctx.get("hue_before") or d["id"] not in ctx["hue_before"]]
+            notes.append("an der Hue Bridge: " + (", ".join(f"{d['name']} ({d['model']})" for d in found) or "noch nicht sichtbar"))
+        if state != "joined":
+            raise client.ShellyError("; ".join(notes) + " – nicht angemeldet")
+        return "; ".join(notes) + " – WLAN bleibt an"

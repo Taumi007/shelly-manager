@@ -40,6 +40,7 @@ export async function threadDialog(panel, mac) {
       t.status && t.status !== "disabled" ? h("p", { class: "small muted" },
         `Thread: ${t.network_name ?? "?"} · Kanal ${t.channel ?? "?"} · Rolle ${t.status} · Border Router (SRP): ${t.srp ?? "?"}` +
         (st.ip6?.length ? ` · IPv6 ${st.ip6.join(", ")}` : "")) : null,
+      st.zigbee ? h("p", { class: "small muted" }, `Zigbee: ${st.zigbee.enable ? "an" : "aus"} · ${st.zigbee.network_state ?? "?"}`) : null,
       st.matter?.enable != null ? h("p", { class: "small muted" },
         `Matter: ${st.matter.enable ? "an" : "aus"} · ${st.matter.num_fabrics ?? 0} Matter-Netz(e) · ` +
         `${st.matter.commissionable ? "koppelbar" : "Kopplungsfenster zu"}` +
@@ -64,36 +65,44 @@ export async function threadDialog(panel, mac) {
     if (st.on_thread && st.wifi_saved) actions.push({ label: "Zurück auf WLAN", onclick: () => { run("undo"); return false; } });
     if (st.back?.matter) actions.push({ label: "Zurück zu Matter (WLAN) …", onclick: () => { askBack("matter"); return false; } });
     if (st.back?.zigbee) actions.push({ label: "Auf Zigbee umstellen …", danger: true, onclick: () => { askBack("zigbee"); return false; } });
+    if (st.zigbee && st.zigbee.network_state !== "joined") actions.push({ label: "Über Zigbee anmelden …", onclick: () => { askBack("zigbee", true); return false; } });
     dlg.setActions(actions);
   };
 
   // Rückweg von der Thread-Firmware: Vorschau, was passiert, dann starten
-  function askBack(target) {
-    const fw = st.back[target];
+  function askBack(target, pairOnly = false) {
+    const fw = st.back?.[target] ?? {};
     const removeBox = h("input", { type: "checkbox", checked: true });
+    // Wo sich das Gerät anmelden soll – nur dort wird die Anmeldung geöffnet, sonst greift womöglich ein anderes Netz zu
+    const joins = Object.entries(st.zigbee_joins ?? {});
+    const viaSel = h("select", {}, joins.map(([k, label]) => h("option", { value: k }, label)), h("option", { value: "none" }, "Keins – Anmeldung selbst öffnen"));
     const lines = [
-      st.matter_device ? (target === "zigbee"
+      pairOnly ? "Schaltet Zigbee im Gerät ein, öffnet die Anmeldung im gewählten Zigbee-Netz und lässt das Gerät suchen." : null,
+      !pairOnly && st.matter_device ? (target === "zigbee"
         ? `Das Matter-Gerät »${st.matter_device.name}« wird aus HA entfernt (Zigbee kann kein Matter).`
         : h("label", {}, removeBox, ` Matter-Gerät »${st.matter_device.name}« vorher entfernen und danach neu koppeln ` +
           "(empfohlen: ob die Kopplung den Firmware-Wechsel übersteht, ist nicht dokumentiert)")) : null,
-      st.transport === "thread" ? "WLAN wird eingeschaltet, das Gerät startet neu und meldet sich per IPv4 – " +
+      !pairOnly && st.transport === "thread" ? "WLAN wird eingeschaltet, das Gerät startet neu und meldet sich per IPv4 – " +
         "erst dann wird die Firmware heruntergeladen (über WLAN geht das viel schneller als über Thread)." : null,
-      `Neue Firmware: ${fw.title}${fw.version ? " " + fw.version : ""}.`,
+      pairOnly ? null : `Neue Firmware: ${fw.title}${fw.version ? " " + fw.version : ""}.`,
       target === "matter" ? "Danach ist es wieder ein normales WLAN-Gerät mit Matter, inklusive Skripten, BTHome und Bluetooth." : null,
       target === "matter" ? "Matter über WLAN braucht mDNS zwischen HA und dem Gerät (über Thread erledigt das der Border Router). " +
         "Ist mDNS im Gerätenetz gesperrt, klappt die Matter-Kopplung nicht – das Gerät läuft dann normal über die Shelly-Integration." : null,
-      target === "zigbee" ? (st.zigbee_join ? "Zum Schluss öffnet der Assistent die Zigbee-Kopplung (Zigbee2MQTT/ZHA) und schaltet Zigbee im Gerät ein."
-        : "Weder ZHA noch Zigbee2MQTT gefunden – die Kopplung musst du selbst öffnen.") : null,
+      target === "zigbee" ? h("label", {}, "Anmelden an: ", viaSel) : null,
       target === "zigbee" ? "WLAN und Zigbee laufen parallel: Shelly-Integration und Shelly Manager behalten das Gerät, " +
         "zusätzlich erscheint es in Zigbee2MQTT bzw. ZHA." : null,
-      st.transport === "thread" ? "Wichtig: Das gespeicherte WLAN muss stimmen. Sonst ist das Gerät nur noch mit langem Tastendruck " +
+      !pairOnly && st.transport === "thread" ? "Wichtig: Das gespeicherte WLAN muss stimmen. Sonst ist das Gerät nur noch mit langem Tastendruck " +
         "(Werkseinstellungen) zurückzuholen." : null,
     ].filter(Boolean);
-    dlg.setBody(h("div", { class: "form" }, h("p", {}, h("b", {}, target === "zigbee" ? "Auf Zigbee umstellen" : "Zurück zu Matter über WLAN")),
+    dlg.setBody(h("div", { class: "form" }, h("p", {}, h("b", {}, pairOnly ? "Über Zigbee anmelden" : target === "zigbee" ? "Auf Zigbee umstellen" : "Zurück zu Matter über WLAN")),
       h("ul", { class: "small" }, lines.map((l) => h("li", {}, l)))));
     dlg.setActions([
       { label: "Abbrechen", onclick: () => { draw(); return false; } },
-      { label: "Starten", danger: true, onclick: () => { run(`to_${target}`, null, { matter_remove: target === "zigbee" || removeBox.checked }); return false; } },
+      { label: "Starten", danger: !pairOnly, onclick: () => {
+        const extra = { matter_remove: target === "zigbee" || removeBox.checked, ...(target === "zigbee" ? { zigbee_via: viaSel.value } : {}) };
+        run(pairOnly ? "zigbee" : `to_${target}`, null, extra);
+        return false;
+      } },
     ]);
   }
 
