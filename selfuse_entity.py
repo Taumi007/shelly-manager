@@ -157,6 +157,7 @@ def _cleanup_stray(hass: HomeAssistant, entry) -> None:
     """
     dev_reg, ent_reg = dr.async_get(hass), er.async_get(hass)
     stray: set[str] = set()
+    renamed = 0
     for ent in er.async_entries_for_config_entry(ent_reg, entry.entry_id):
         if not (ent.unique_id or "").endswith((f"-{SUFFIX_POWER}", f"-{SUFFIX_ENERGY}")) or not ent.device_id:
             continue
@@ -164,10 +165,16 @@ def _cleanup_stray(hass: HomeAssistant, entry) -> None:
         if dev and dev.config_entries == {entry.entry_id} and any(i[0] == SHELLY for i in dev.identifiers):
             ent_reg.async_remove(ent.entity_id)
             stray.add(dev.id)
+        elif dev and ent.entity_id.startswith("sensor.shelly_manager_eigenverbrauch") and hasattr(ent_reg, "async_regenerate_entity_id"):
+            # HA vergibt beim Neuanlegen die alte ID wieder: an den Gerätenamen anpassen
+            new_id = ent_reg.async_regenerate_entity_id(ent)
+            if new_id != ent.entity_id:
+                ent_reg.async_update_entity(ent.entity_id, new_entity_id=new_id)
+                renamed += 1
     for dev_id in stray:
         dev_reg.async_remove_device(dev_id)
-    if stray:
-        _LOGGER.info("Eigenverbrauch: %d falsch zugeordnete Geräte entfernt", len(stray))
+    if stray or renamed:
+        _LOGGER.info("Eigenverbrauch: %d falsch zugeordnete Geräte entfernt, %d Entity-IDs angepasst", len(stray), renamed)
 
 
 class _Base(SensorEntity):
