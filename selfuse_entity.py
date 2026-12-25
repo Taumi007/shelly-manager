@@ -12,10 +12,9 @@ from homeassistant.const import UnitOfEnergy, UnitOfPower
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
-from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.event import async_call_later
 
-from .const import DOMAIN, SHELLY, SIGNAL_EVENT
+from .const import SHELLY, SIGNAL_EVENT
 from .selfuse import attributes, device_flags, power, profile
 
 _LOGGER = logging.getLogger(__name__)
@@ -103,6 +102,7 @@ class Tracker:
 async def async_setup(hass: HomeAssistant, entry, async_add_entities) -> None:
     manager = entry.runtime_data
     ent_reg = er.async_get(hass)
+    _cleanup_stray(hass, entry)
     if not enabled(manager):
         for ent in er.async_entries_for_config_entry(ent_reg, entry.entry_id):
             if (ent.unique_id or "").endswith((f"-{SUFFIX_POWER}", f"-{SUFFIX_ENERGY}")):
@@ -122,13 +122,11 @@ async def async_setup(hass: HomeAssistant, entry, async_add_entities) -> None:
             if profile(model_id, set()) is None:
                 continue
             root = dev_reg.async_get(ha["device_id"])
-            idents = {i for i in (root.identifiers if root else ()) if i[0] == SHELLY}
-            if not idents:
+            if root is None:
                 continue
             tr = trackers[mac] = Tracker(hass, manager, mac, model_id)
             tr.update()
-            info = DeviceInfo(identifiers=idents)
-            new += [SelfPower(tr, info), SelfEnergy(tr, info)]
+            new += [SelfPower(tr, root), SelfEnergy(tr, root)]
         if new:
             async_add_entities(new)
 
@@ -152,13 +150,34 @@ async def async_setup(hass: HomeAssistant, entry, async_add_entities) -> None:
     add_new()
 
 
+def _cleanup_stray(hass: HomeAssistant, entry) -> None:
+    """Frühere Version: eigene Geräte (nur dieser Eintrag, Kennung »shelly«) statt Verknüpfung – wegräumen.
+
+    Die Sensoren werden danach am richtigen Shelly-Gerät neu angelegt (mit dessen Namen in der Entity-ID).
+    """
+    dev_reg, ent_reg = dr.async_get(hass), er.async_get(hass)
+    stray: set[str] = set()
+    for ent in er.async_entries_for_config_entry(ent_reg, entry.entry_id):
+        if not (ent.unique_id or "").endswith((f"-{SUFFIX_POWER}", f"-{SUFFIX_ENERGY}")) or not ent.device_id:
+            continue
+        dev = dev_reg.async_get(ent.device_id)
+        if dev and dev.config_entries == {entry.entry_id} and any(i[0] == SHELLY for i in dev.identifiers):
+            ent_reg.async_remove(ent.entity_id)
+            stray.add(dev.id)
+    for dev_id in stray:
+        dev_reg.async_remove_device(dev_id)
+    if stray:
+        _LOGGER.info("Eigenverbrauch: %d falsch zugeordnete Geräte entfernt", len(stray))
+
+
 class _Base(SensorEntity):
     _attr_has_entity_name = True
     _attr_should_poll = False
 
-    def __init__(self, tracker: Tracker, info: DeviceInfo, suffix: str) -> None:
+    def __init__(self, tracker: Tracker, device: dr.DeviceEntry, suffix: str) -> None:
         self.tr = tracker
-        self._attr_device_info = info
+        # An das vorhandene Shelly-Gerät hängen (wie die Helfer von HA), ohne eigenes Gerät anzulegen
+        self.device_entry = device
         self._attr_unique_id = f"{tracker.mac}-{suffix}"
         self._attr_translation_key = suffix
 
@@ -179,8 +198,8 @@ class SelfPower(_Base):
     _attr_suggested_display_precision = 2
     _attr_icon = "mdi:flash-triangle-outline"
 
-    def __init__(self, tracker: Tracker, info: DeviceInfo) -> None:
-        super().__init__(tracker, info, SUFFIX_POWER)
+    def __init__(self, tracker: Tracker, device: dr.DeviceEntry) -> None:
+        super().__init__(tracker, device, SUFFIX_POWER)
 
     @property
     def native_value(self) -> float | None:
@@ -199,8 +218,8 @@ class SelfEnergy(_Base, RestoreSensor):
     _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
     _attr_suggested_display_precision = 3
 
-    def __init__(self, tracker: Tracker, info: DeviceInfo) -> None:
-        super().__init__(tracker, info, SUFFIX_ENERGY)
+    def __init__(self, tracker: Tracker, device: dr.DeviceEntry) -> None:
+        super().__init__(tracker, device, SUFFIX_ENERGY)
         self._written: float | None = None
 
     async def async_added_to_hass(self) -> None:
