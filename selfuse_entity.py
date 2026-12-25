@@ -150,6 +150,13 @@ async def async_setup(hass: HomeAssistant, entry, async_add_entities) -> None:
     add_new()
 
 
+def _owned(dev, entry_id: str) -> bool:
+    """Gerät gehört nur diesem Eintrag (ab HA 2026.12 hat ein Gerät genau einen Eintrag)."""
+    if hasattr(dev, "config_entry_id"):
+        return dev.config_entry_id == entry_id
+    return dev.config_entries == {entry_id}
+
+
 def _cleanup_stray(hass: HomeAssistant, entry) -> None:
     """Frühere Version: eigene Geräte (nur dieser Eintrag, Kennung »shelly«) statt Verknüpfung – wegräumen.
 
@@ -162,7 +169,7 @@ def _cleanup_stray(hass: HomeAssistant, entry) -> None:
         if not (ent.unique_id or "").endswith((f"-{SUFFIX_POWER}", f"-{SUFFIX_ENERGY}")) or not ent.device_id:
             continue
         dev = dev_reg.async_get(ent.device_id)
-        if dev and dev.config_entries == {entry.entry_id} and any(i[0] == SHELLY for i in dev.identifiers):
+        if dev and _owned(dev, entry.entry_id) and any(i[0] == SHELLY for i in dev.identifiers):
             ent_reg.async_remove(ent.entity_id)
             stray.add(dev.id)
         elif dev and ent.entity_id.startswith("sensor.shelly_manager_eigenverbrauch") and hasattr(ent_reg, "async_regenerate_entity_id"):
