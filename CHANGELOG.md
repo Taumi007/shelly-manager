@@ -2,6 +2,7 @@
 
 ## Unveröffentlicht
 
+- **Eigenverbrauch**: neue Sensoren »Eigenverbrauch« (W) und »Eigenverbrauch Energie« (kWh) an jedem Shelly – ein Wert pro Gerät, auch bei Mehrkanalgeräten. Werte aus den Powercalc-Profilen; der Manager wählt das Profil passend zu den Geräteeinstellungen (Eco, Bluetooth, Access Point, LED, LAN, Display, Add-on) und zum Relaiszustand. Modelle ohne Profil bekommen die Obergrenze laut Hersteller, markiert als Schätzwert. Schalter »Für alle Shellys anlegen« im Tab »Vorgaben«; einzelne Geräte über die Entity deaktivieren
 - **Fallback-Modus: Hue-Sensoren** – neue Belegungsarten »Hue-Dimmschalter« (Taste 1 ein/Szenen, 2/3 heller/dunkler, 4 aus) und »Hue-Bewegungsmelder« (ein bei Bewegung, aus nach einstellbarer Wartezeit, wahlweise nur bei Dunkelheit). Ist HA nicht erreichbar, fragt der Shelly die Sensoren reihum bei der Bridge ab und schaltet seinen Ausgang, andere Shellys oder Hue. Damit gehen jetzt auch Geräte ohne Eingänge (z. B. Steckdosen)
 - Fallback: Hue-Adresse einstellbar (leer = aus der Hue-Integration), Verbindungstest direkt vom Shelly
 - Fallback: Speichern der Belegungen hat »Dauerhaft aktiv« und die gemerkte WebSocket-Einstellung vergessen; der Stand am Gerät wird jetzt übernommen

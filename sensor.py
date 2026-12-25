@@ -13,6 +13,7 @@ from homeassistant.helpers.device_registry import DeviceEntryType
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from . import selfuse_entity
 from .const import DOMAIN, SIGNAL_EVENT
 
 MIN_INTERVAL = 30  # s – Zeilen höchstens so oft neu aufbauen
@@ -75,6 +76,7 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_entities: AddE
     entry.async_on_unload(async_dispatcher_connect(hass, SIGNAL_EVENT, on_event))
     stats.refresh(force=True)
     async_add_entities(entities)
+    await selfuse_entity.async_setup(hass, entry, async_add_entities)
 
 
 class StatSensor(SensorEntity):

@@ -36,7 +36,8 @@ def ws_get(hass: HomeAssistant, connection, msg) -> None:
         "busy": m.busy, "scan": m.scan_state,
         "options": {"ranges": m.ranges, "mdns": m.mdns_enabled, "full_interval": m.full_interval,
                     "wifi_ssid": m.provision.ssid, "has_wifi_password": bool(m.provision.password),
-                    "auto_provision": m.provision.auto_enabled, "provision_wifi": m.provision.has_wifi},
+                    "auto_provision": m.provision.auto_enabled, "provision_wifi": m.provision.has_wifi,
+                    "self_consumption": m.data.get("self_consumption", True) is not False},
         "ble": m.provision.candidates(),
         "unifi": m.unifi.status(),
         "new_devices": m.data.get("new_devices", {}),
@@ -773,6 +774,19 @@ def ws_provision_auto(hass: HomeAssistant, connection, msg) -> None:
     connection.send_result(msg["id"], {"enabled": m.provision.auto_enabled, "wifi": m.provision.has_wifi})
 
 
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "shelly_manager/selfuse/set", vol.Required("enabled"): bool})
+@websocket_api.async_response
+async def ws_selfuse_set(hass: HomeAssistant, connection, msg) -> None:
+    """Sensoren »Eigenverbrauch« für alle Shellys anlegen bzw. entfernen (lädt den Manager neu)."""
+    if (m := _manager(hass, connection, msg)) is None:
+        return
+    m.data["self_consumption"] = bool(msg["enabled"])
+    await m.store.async_save(m.data)
+    connection.send_result(msg["id"], {"enabled": m.data["self_consumption"]})
+    hass.async_create_task(hass.config_entries.async_reload(m.entry.entry_id))
+
+
 MAPPING = vol.Schema({str: str})
 
 
@@ -1110,5 +1124,5 @@ def async_register_commands(hass: HomeAssistant) -> None:
                 ws_virtual_list, ws_virtual_sources, ws_virtual_check, ws_virtual_fix_ip, ws_virtual_save,
                 ws_virtual_deploy, ws_virtual_sensor, ws_virtual_remove, ws_virtual_state, ws_virtual_diag,
                 ws_backups_list, ws_backups_get, ws_backups_create, ws_backups_delete, ws_backups_import,
-                ws_migrate_preview, ws_migrate_start, ws_migrate_cancel, ws_fallback_hue_set, ws_fallback_hue_check):
+                ws_migrate_preview, ws_migrate_start, ws_migrate_cancel, ws_fallback_hue_set, ws_fallback_hue_check, ws_selfuse_set):
         websocket_api.async_register_command(hass, cmd)

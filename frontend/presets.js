@@ -42,6 +42,7 @@ export function presetsView(panel) {
         sf(v, "user", "Benutzer"),
         sf(v, "pass", "Passwort", "password", presets.mqtt?.has_pass ? "gespeichert – leer lassen zum Behalten" : ""),
       ]),
+      selfUse(),
       card("ws", presets.ws ?? {}, eligible.ws, () => [
         h("p", { class: "small" }, "Adresse: ", h("code", {}, presets.ws?.server ?? "–")),
         h("p", { class: "muted small" }, "Nur für Geräte, bei denen es sinnvoll ist: Akku-Geräte (z. B. H&T – HA erreicht sie nur so) und Geräte mit Fallback-Modus " +
@@ -65,6 +66,25 @@ export function presetsView(panel) {
         h("span", {}, h("b", {}, "Neue Geräte per Bluetooth sofort automatisch ins WLAN bringen"),
           h("div", { class: "muted" }, "Mit dieser WLAN-Vorgabe, sobald ein Bluetooth-Proxy ein unkonfiguriertes Gerät findet. " +
             "Gerade zurückgesetzte Geräte sind ausgenommen (30 Tage oder bis sie manuell eingerichtet werden)."))));
+  }
+
+  // Sensoren »Eigenverbrauch« (W und kWh) an jedem Shelly; einzelne Geräte: Entity in HA deaktivieren
+  function selfUse() {
+    const on = panel.options?.self_consumption !== false;
+    return h("div", { class: "pcard" },
+      h("h3", {}, icon(MDI.flash, 18), h("span", { class: "grow" }, "Eigenverbrauch")),
+      h("div", { class: "form" },
+        h("label", { class: "row small" },
+          h("input", { type: "checkbox", checked: on, onchange: async (e) => {
+            const res = await panel.hass.callWS({ type: "shelly_manager/selfuse/set", enabled: e.target.checked });
+            panel.options = { ...(panel.options ?? {}), self_consumption: res.enabled };
+            panel.toast(res.enabled ? "Eigenverbrauch wird für alle Shellys angelegt" : "Eigenverbrauch-Sensoren entfernt", "ok");
+          } }),
+          h("span", {}, h("b", {}, "Für alle Shellys anlegen"),
+            h("div", { class: "muted" }, "Je Gerät ein Sensor »Eigenverbrauch« (W) und »Eigenverbrauch Energie« (kWh) am bestehenden Shelly-Gerät. " +
+              "Werte aus den Powercalc-Profilen, passend zu Eco-Modus, Bluetooth, LED usw.; ohne Profil die Obergrenze laut Hersteller (als Schätzwert markiert). " +
+              "Die gemessene Leistung der Verbraucher bleibt unverändert. Einzelne Geräte: Entity in HA deaktivieren."))),
+      ));
   }
 
   function card(kind, values, eligible, fields, editable = true) {

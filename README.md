@@ -20,6 +20,7 @@ Custom Integration mit eigenem Panel (»Shellys«) zum lokalen Verwalten vieler 
   - *Lichtgruppe*: Leitkanal schaltet Mitglieder mit – ein/aus, nur aus oder nur ein, wahlweise nur vom Wandschalter
   - *Thermostat* / *Hygrostat*: Sensor (H&T per Webhook oder MQTT, Add-on lokal, jeder HA-Sensor über HA) regelt einen Ausgang mit Hysterese, Mindestlaufzeit und Sicherheitsabschaltung; in HA als `climate` bzw. `humidifier`
   - Erweiterbar: neuer Typ = Klasse in `vtypes.py` + Script in `vscripts/`
+- **Eigenverbrauch**: je Shelly ein Sensor »Eigenverbrauch« (W) und »Eigenverbrauch Energie« (kWh) am bestehenden Gerät – Werte aus den Powercalc-Profilen, passend zu Eco-Modus, Bluetooth, LED, LAN und Display und abhängig vom Relais; Modelle ohne Profil mit der Obergrenze laut Hersteller (als Schätzwert markiert). Die gemessene Leistung der Kanäle bleibt unverändert. Global abschaltbar (Tab »Vorgaben«), einzeln über die Entity. Kennung: unique_id `<MAC>-self_consumption`, translation_key `self_consumption`
 - **Verweise umschreiben** nach geänderten Entity-IDs (YAML, Dashboards, Energie, Helfer) – ohne KI, mit Vorschau, Sicherung und Rückgängig; Suche nach verwaisten Verweisen
 
 ## Installation
@@ -44,3 +45,5 @@ Version in `manifest.json` anheben und einen Abschnitt `## <Version> – Titel` 
 ## Lizenz
 
 MIT – siehe [LICENSE](LICENSE).
+
+Die Werte für den Eigenverbrauch (`selfuse_profiles.py`) stammen aus der Profilbibliothek von [Powercalc](https://github.com/bramstroker/homeassistant-powercalc) (MIT License, Copyright (c) 2021 Bram Gerritsen).

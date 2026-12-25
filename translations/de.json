@@ -35,5 +35,15 @@
     "error": {
       "invalid_range": "Ungültiger IP-Bereich: {range}"
     }
+  },
+  "entity": {
+    "sensor": {
+      "self_consumption": {
+        "name": "Eigenverbrauch"
+      },
+      "self_consumption_energy": {
+        "name": "Eigenverbrauch Energie"
+      }
+    }
   }
 }
