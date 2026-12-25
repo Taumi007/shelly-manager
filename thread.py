@@ -32,7 +32,7 @@ STEP_LABELS = {
                "reboot": "Gerät neu starten",
                "find": "Gerät im Thread-Netz finden (IPv6)",
                "host": "Shelly-Integration auf IPv6 umstellen"},
-    "set_host": {"host": "Shelly-Integration auf IPv6 umstellen"},
+    "set_host": {"host": "Adresse in der Shelly-Integration eintragen"},
     "commission": {"enable": "Matter im Gerät einschalten",
                    "window": "Kopplungsfenster öffnen (Neustart)",
                    "code": "Matter-Code auslesen",
@@ -115,7 +115,7 @@ class ThreadAssist:
             return None
         from homeassistant.components.matter.helpers import get_node_from_device_entry
         dev_reg = dr.async_get(self.hass)
-        for dev in dev_reg.devices.values():
+        for dev in list(dev_reg.devices):
             if not any(i[0] == "matter" for i in dev.identifiers) or (dev.manufacturer or "").lower() != "shelly":
                 continue
             try:
@@ -304,11 +304,17 @@ class ThreadAssist:
         data = await client.probe(self.m.session, host)
         if not data or (data.get("mac") or "").upper() != mac:
             raise client.ShellyError(f"unter {host} antwortet nicht dieses Gerät")
-        # Der Einrichtungsablauf der Shelly-Integration erkennt das Gerät und übernimmt die neue Adresse
-        result = await self.hass.config_entries.flow.async_init(SHELLY, context={"source": "user"},
-                                                                data={"host": host, "port": 80})
+        # Offizieller Weg: der Ablauf »Neu konfigurieren« der Shelly-Integration (prüft das Gerät, lädt den Eintrag neu).
+        # Der Einrichtungsablauf (source user) scheitert bei Geräten, deren Eintrag gerade nicht geladen ist.
+        flow = self.hass.config_entries.flow
+        result = await flow.async_init(SHELLY, context={"source": "reconfigure", "entry_id": entry.entry_id})
         if result.get("type") == "form":
-            self.hass.config_entries.flow.async_abort(result["flow_id"])
+            result = await flow.async_configure(result["flow_id"], {"host": host, "port": entry.data.get("port") or 80})
+        if result.get("type") == "form":
+            flow.async_abort(result["flow_id"])
+            raise client.ShellyError("Shelly-Integration lehnt die Adresse ab: " + ", ".join((result.get("errors") or {}).values()))
+        if result.get("type") == "abort" and result.get("reason") not in ("reconfigure_successful", "already_configured"):
+            raise client.ShellyError(f"Shelly-Integration: {result.get('reason')}")
         for _ in range(10):
             if same_ip(entry.data.get("host"), host):
                 return host
@@ -386,10 +392,35 @@ class ThreadAssist:
                 return ("switch", "turn_on", {"entity_id": ent.entity_id})
         return None
 
+    def _ipv4_candidates(self, mac: str) -> list[str]:
+        """Wo das Gerät im WLAN sein könnte: mDNS-Fund des Managers und UniFi (kennt die IP oft schneller)."""
+        out = []
+        disc = (self.m.data.get("discovered") or {}).get(mac) or {}
+        uni = self.m.unifi.lookup(mac) or {}
+        for ip in (disc.get("host"), uni.get("ip") if uni.get("connected", True) else None):
+            if ip and not client.is_ipv6(ip) and ip not in out:
+                out.append(ip)
+        return out
+
+    async def _find_ipv4(self, mac: str) -> str | None:
+        for ip in self._ipv4_candidates(mac):
+            data = await client.probe(self.m.session, ip)
+            if data and (data.get("mac") or "").upper() == mac:
+                return ip
+        return None
+
     async def _back_check(self, mac: str, ctx: dict) -> str | None:
         host = self._host(mac)[0]
         ctx["old_host"] = host
         ctx["was_thread"] = client.is_ipv6(host)
+        if ctx["was_thread"] and await self._try(mac, "Shelly.GetDeviceInfo") is None:
+            # Über Thread nicht erreichbar – ist es schon im WLAN (z. B. nach einem abgebrochenen Lauf)?
+            ip = await self._find_ipv4(mac)
+            if ip is None:
+                raise client.ShellyError("Gerät weder über Thread noch im WLAN erreichbar")
+            ctx["host"] = ip
+            await self._set_host_host(mac, ctx)
+            ctx["was_thread"] = False
         sys_st = await self._call(mac, "Sys.GetStatus")
         slots = await self._try(mac, "Shelly.ListAlternatives")
         app = (await self._call(mac, "Shelly.GetDeviceInfo")).get("app")
@@ -449,13 +480,9 @@ class ThreadAssist:
             if host and not client.is_ipv6(host) and not same_ip(host, ctx["old_host"]):
                 ctx["host"] = host
                 return host  # die Shelly-Integration hat es per mDNS schon selbst gefunden
-            disc = (self.m.data.get("discovered") or {}).get(mac) or {}
-            dh = disc.get("host")
-            if dh and not client.is_ipv6(dh):
-                data = await client.probe(self.m.session, dh)
-                if data and (data.get("mac") or "").upper() == mac:
-                    ctx["host"] = dh
-                    return dh
+            if ip := await self._find_ipv4(mac):
+                ctx["host"] = ip
+                return ip
         raise client.ShellyError("im WLAN nicht gefunden – stimmt das gespeicherte WLAN? Notfalls Taste am Gerät "
                                  "lange drücken (Werkseinstellungen) und neu einrichten")
 
@@ -496,7 +523,13 @@ class ThreadAssist:
         await self._commission_enable(mac, ctx)
         await self._commission_window(mac, ctx)
         await self._commission_code(mac, ctx)
-        return await self._commission_commission(mac, ctx)
+        try:
+            return await self._commission_commission(mac, ctx)
+        except Exception as err:  # noqa: BLE001
+            # Matter über WLAN findet Geräte nur per mDNS (_matterc._udp zum Koppeln, _matter._tcp im Betrieb) –
+            # über Thread übernimmt das der Border Router. Ohne mDNS im Gerätenetz klappt die Kopplung nicht.
+            raise client.ShellyError(f"{err} – Matter über WLAN braucht mDNS zwischen HA und dem Gerät. Das Gerät läuft "
+                                     "trotzdem normal über die Shelly-Integration") from err
 
     async def _back_pair(self, mac: str, ctx: dict) -> str | None:
         notes = []

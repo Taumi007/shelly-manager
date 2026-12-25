@@ -80,6 +80,8 @@ export async function threadDialog(panel, mac) {
         "erst dann wird die Firmware heruntergeladen (über WLAN geht das viel schneller als über Thread)." : null,
       `Neue Firmware: ${fw.title}${fw.version ? " " + fw.version : ""}.`,
       target === "matter" ? "Danach ist es wieder ein normales WLAN-Gerät mit Matter, inklusive Skripten, BTHome und Bluetooth." : null,
+      target === "matter" ? "Matter über WLAN braucht mDNS zwischen HA und dem Gerät (über Thread erledigt das der Border Router). " +
+        "Ist mDNS im Gerätenetz gesperrt, klappt die Matter-Kopplung nicht – das Gerät läuft dann normal über die Shelly-Integration." : null,
       target === "zigbee" ? (st.zigbee_join ? "Zum Schluss öffnet der Assistent die Zigbee-Kopplung (Zigbee2MQTT/ZHA) und schaltet Zigbee im Gerät ein."
         : "Weder ZHA noch Zigbee2MQTT gefunden – die Kopplung musst du selbst öffnen.") : null,
       target === "zigbee" ? "WLAN und Zigbee laufen parallel: Shelly-Integration und Shelly Manager behalten das Gerät, " +
