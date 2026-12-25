@@ -82,8 +82,8 @@ export async function threadDialog(panel, mac) {
       target === "matter" ? "Danach ist es wieder ein normales WLAN-Gerät mit Matter, inklusive Skripten, BTHome und Bluetooth." : null,
       target === "zigbee" ? (st.zigbee_join ? "Zum Schluss öffnet der Assistent die Zigbee-Kopplung (Zigbee2MQTT/ZHA) und schaltet Zigbee im Gerät ein."
         : "Weder ZHA noch Zigbee2MQTT gefunden – die Kopplung musst du selbst öffnen.") : null,
-      target === "zigbee" ? "Im Zigbee-Modus ist das Gerät nicht mehr über WLAN erreichbar: Shelly-Integration und Shelly Manager " +
-        "verlieren es. Den alten Eintrag der Shelly-Integration kannst du danach löschen." : null,
+      target === "zigbee" ? "WLAN und Zigbee laufen parallel: Shelly-Integration und Shelly Manager behalten das Gerät, " +
+        "zusätzlich erscheint es in Zigbee2MQTT bzw. ZHA." : null,
       st.transport === "thread" ? "Wichtig: Das gespeicherte WLAN muss stimmen. Sonst ist das Gerät nur noch mit langem Tastendruck " +
         "(Werkseinstellungen) zurückzuholen." : null,
     ].filter(Boolean);

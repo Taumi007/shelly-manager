@@ -476,12 +476,8 @@ class ThreadAssist:
         while time.monotonic() < deadline:
             info = await self._try(mac, "Shelly.GetDeviceInfo") or {}
             if info.get("app") == app:
-                ctx["back_reachable"] = True
                 return f"{app} {info.get('ver') or ''}".strip()
             await asyncio.sleep(10)
-        if ctx["target"] == "zigbee":
-            ctx["back_reachable"] = False
-            return "über WLAN nicht mehr erreichbar – vermutlich schon im Zigbee-Modus"
         raise client.ShellyError(f"Gerät ist nach dem Wechsel nicht mit {app} zurück")
 
     async def _back_matter(self, mac: str, ctx: dict) -> str | None:
@@ -510,8 +506,6 @@ class ThreadAssist:
             notes.append("Kopplung in " + ("ZHA" if join[0] == "zha" else "Zigbee2MQTT") + " offen (ca. 4 min)")
         else:
             notes.append("weder ZHA noch Zigbee2MQTT gefunden – Kopplung dort selbst öffnen")
-        if ctx.get("back_reachable") is False:
-            return "; ".join(notes)
         cfg = await self._try(mac, "Zigbee.GetConfig")
         if cfg is None:
             notes.append("Zigbee-Einstellungen nicht lesbar")
@@ -523,7 +517,7 @@ class ThreadAssist:
                     await self._call(mac, "Shelly.Reboot")
                 except client.ShellyError:
                     pass
-                notes.append("Gerät startet neu und meldet sich im Zigbee-Netz")
+                notes.append("Gerät startet neu und meldet sich im Zigbee-Netz – WLAN bleibt an")
         else:
             await self._try(mac, "Zigbee.StartNetworkSteering")
             notes.append("Gerät sucht das Zigbee-Netz")
