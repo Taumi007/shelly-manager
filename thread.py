@@ -109,10 +109,33 @@ class ThreadAssist:
         except Exception:  # noqa: BLE001
             return None
 
-    async def _matter_by_ip(self, ips: list[str]) -> dict | None:
-        """Matter-Gerät in HA, dessen Knoten eine der IPv6-Adressen des Shellys hat."""
+    @staticmethod
+    def _node_has_mac(node: Any, mac: str | None) -> bool:
+        """Netzwerk-Schnittstellen des Knotens (General Diagnostics 0/51/0) enthalten die MAC des Shellys."""
+        if not mac:
+            return False
+        import base64
+        want = bytes.fromhex(mac)
+        try:
+            ifaces = (node.node_data.attributes or {}).get("0/51/0") or []
+        except AttributeError:
+            return False
+        for iface in ifaces if isinstance(ifaces, list) else []:
+            for v in (iface.values() if isinstance(iface, dict) else []):
+                if isinstance(v, str) and v:
+                    try:
+                        got = base64.b64decode(v, validate=True)[:6]
+                        # WLAN-/Thread-Schnittstelle hat oft MAC+1 (Shelly: Geräte-MAC …0C, WLAN …0D)
+                        if len(got) == 6 and got[:5] == want[:5] and abs(got[5] - want[5]) <= 2:
+                            return True
+                    except ValueError:
+                        pass
+        return False
+
+    async def _matter_by_ip(self, ips: list[str], mac: str | None = None) -> dict | None:
+        """Matter-Gerät in HA, dessen Knoten eine der Adressen (oder die MAC) des Shellys hat."""
         adapter = self._matter()
-        if adapter is None or not ips:
+        if adapter is None or not (ips or mac):
             return None
         from homeassistant.components.matter.helpers import get_node_from_device_entry
         dev_reg = dr.async_get(self.hass)
@@ -122,6 +145,10 @@ class ThreadAssist:
             try:
                 node = get_node_from_device_entry(self.hass, dev)
                 if node is None:
+                    continue
+                if self._node_has_mac(node, mac):
+                    return {"device_id": dev.id, "name": dev.name_by_user or dev.name, "node_id": node.node_id}
+                if not ips:
                     continue
                 addrs = await asyncio.wait_for(adapter.matter_client.get_node_ip_addresses(node.node_id), 20)
             except Exception:  # noqa: BLE001 – Knoten offline
@@ -164,8 +191,8 @@ class ThreadAssist:
         s["ha_dataset"] = ds
         s["matter_loaded"] = self._matter() is not None
         ts = s.get("thread_status") or {}
-        ips = routable_ip6(ts.get("ip6"), ds.get("mesh_local_prefix")) or ([host] if host and ":" in host else [])
-        s["matter_device"] = await self._matter_by_ip(ips) if s["matter_loaded"] else None
+        ips = routable_ip6(ts.get("ip6"), ds.get("mesh_local_prefix")) or ([host] if host else [])
+        s["matter_device"] = await self._matter_by_ip(ips, mac) if s["matter_loaded"] else None
         result = assess(s)
         wifi = s.get("wifi_cfg") or {}
         return {
@@ -362,9 +389,9 @@ class ThreadAssist:
         ds = parse_dataset(await self._dataset())
         ts = await self._try(mac, "Thread.GetStatus") or {}
         host = self._host(mac)[0]
-        ips = routable_ip6(ts.get("ip6"), ds.get("mesh_local_prefix")) or ([host] if host and ":" in host else [])
+        ips = routable_ip6(ts.get("ip6"), ds.get("mesh_local_prefix")) or ([host] if host else [])
         for _ in range(6):
-            found = await self._matter_by_ip(ips)
+            found = await self._matter_by_ip(ips, mac)
             if found:
                 self._mem(mac)["matter_device"] = found["device_id"]
                 return found["name"]
@@ -510,8 +537,8 @@ class ThreadAssist:
         host = self._host(mac)[0]
         ts = await self._try(mac, "Thread.GetStatus") or {}
         ds = parse_dataset(await self._dataset())
-        ips = routable_ip6(ts.get("ip6"), ds.get("mesh_local_prefix")) or ([host] if client.is_ipv6(host) else [])
-        found = await self._matter_by_ip(ips)
+        ips = routable_ip6(ts.get("ip6"), ds.get("mesh_local_prefix")) or ([host] if host else [])
+        found = await self._matter_by_ip(ips, mac)
         if ctx["target"] == "matter" and not ctx.get("matter_remove"):
             ctx["matter_old"] = found
             return "bleibt – wird nach dem Wechsel geprüft"
