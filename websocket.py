@@ -816,7 +816,8 @@ async def ws_thread_code(hass: HomeAssistant, connection, msg) -> None:
                                                                   "to_matter", "to_zigbee", "zigbee"]),
                                   vol.Optional("host"): str, vol.Optional("op_id"): str,
                                   vol.Optional("matter_remove", default=True): bool,
-                                  vol.Optional("zigbee_via"): vol.In(["hue", "zha", "z2m", "none"])})
+                                  vol.Optional("zigbee_via"): vol.In(["hue", "zha", "z2m", "none"]),
+                                  vol.Optional("z2m_unblock", default=False): bool})
 @callback
 def ws_thread_start(hass: HomeAssistant, connection, msg) -> None:
     if (m := _manager(hass, connection, msg)) is None:
@@ -826,7 +827,7 @@ def ws_thread_start(hass: HomeAssistant, connection, msg) -> None:
         return
     from .thread import STEP_LABELS
     order = m.thread.start(msg["mac"], msg["action"], msg.get("op_id"), msg.get("host"), msg["matter_remove"],
-                           msg.get("zigbee_via"))
+                           msg.get("zigbee_via"), msg["z2m_unblock"])
     connection.send_result(msg["id"], {"steps": [{"id": s, "label": STEP_LABELS[msg["action"]][s]} for s in order]})
 
 

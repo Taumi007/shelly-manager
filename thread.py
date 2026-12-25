@@ -12,6 +12,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any
 
+from homeassistant.core import callback
 from homeassistant.helpers import device_registry as dr
 
 from . import client
@@ -22,11 +23,14 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 SHELLY = "shelly"
+INSTALL_RETRY = 240     # s: startet das Gerät so lange nach dem Firmware-Befehl nicht neu, den Befehl einmal wiederholen
+Z2M_BASE = "zigbee2mqtt"  # Basis-Topic von Zigbee2MQTT (Voreinstellung)
 FIND_TIMEOUT = 600      # s: so lange nach dem Umstellen auf die neue IPv6-Adresse warten
 REACH_TIMEOUT = 300     # s: so lange nach einem Neustart warten, bis das Gerät antwortet
 
 STEP_LABELS = {
-    "firmware": {"install": "Thread-Firmware installieren", "wait": "Warten, bis das Gerät mit der neuen Firmware zurück ist"},
+    "firmware": {"unzigbee": "Aus Zigbee2MQTT abmelden (ohne Sperre)",
+                 "install": "Thread-Firmware installieren", "wait": "Warten, bis das Gerät mit der neuen Firmware zurück ist"},
     "switch": {"snapshot": "WLAN-Einstellungen sichern (für »Zurück auf WLAN«)",
                "join": "Thread-Netz von HA ins Gerät schreiben und Thread einschalten",
                "reboot": "Gerät neu starten",
@@ -43,6 +47,7 @@ STEP_LABELS = {
 }
 _BACK = {"check": "Ziel-Firmware und gespeichertes WLAN prüfen",
          "unmatter": "Aus dem Matter-Netz von HA entfernen",
+         "unzigbee": "Aus Zigbee2MQTT abmelden (ohne Sperre)",
          "wifi": "WLAN wieder einschalten (schaltet Thread ab)",
          "reboot": "Gerät neu starten",
          "find": "Gerät im WLAN finden (IPv4)",
@@ -52,6 +57,7 @@ _BACK = {"check": "Ziel-Firmware und gespeichertes WLAN prüfen",
 STEP_LABELS["to_matter"] = {**_BACK, "matter": "Matter-Kopplung prüfen bzw. neu über den Matter-Server koppeln"}
 STEP_LABELS["to_zigbee"] = {**_BACK, "unmatter": "Aus dem Matter-Netz von HA entfernen (Zigbee kann kein Matter)",
                             "pair": "Zigbee einschalten, Anmeldung öffnen und im Zigbee-Netz anmelden"}
+STEP_LABELS["to_zigbee"].pop("unzigbee")
 STEP_LABELS["zigbee"] = {"pair": "Zigbee einschalten, Anmeldung öffnen und im Zigbee-Netz anmelden"}
 BACK_TARGET = {"to_matter": "matter", "to_zigbee": "zigbee"}
 
@@ -209,6 +215,8 @@ class ThreadAssist:
                      for k in ("matter", "zigbee") if (a := pick(s.get("alts") or [], k))},
             "zigbee_join": self._zigbee_join() is not None,
             "zigbee_joins": {k: v["label"] for k, v in self._zigbee_joins().items()},
+            "zigbee_blocked": await self._z2m_blocked(mac) if "z2m" in self._zigbee_joins() else False,
+            "z2m_device": self._z2m_has(mac),
             # Gerät hat schon die Zigbee-Firmware (Zigbee-Komponente vorhanden)
             "zigbee": s.get("zigbee_status"),
             **result,
@@ -223,13 +231,13 @@ class ThreadAssist:
 
     # ── Abläufe ───────────────────────────────────────────────────────────────
     def start(self, mac: str, action: str, op_id: str | None, host: str | None = None,
-              matter_remove: bool = True, zigbee_via: str | None = None) -> list[str]:
+              matter_remove: bool = True, zigbee_via: str | None = None, z2m_unblock: bool = False) -> list[str]:
         mac = mac.upper()
         order = list(STEP_LABELS[action])
         self.m.busy[mac] = "running"
         self.m.emit({"kind": "progress", "busy": dict(self.m.busy)})
         ctx: dict[str, Any] = {"host": host, "target": BACK_TARGET.get(action), "matter_remove": matter_remove,
-                               "zigbee_via": zigbee_via}
+                               "zigbee_via": zigbee_via, "z2m_unblock": z2m_unblock}
         self.m._spawn(self._run(mac, action, order, op_id, ctx))
         return order
 
@@ -273,18 +281,53 @@ class ThreadAssist:
         if alt is None:
             raise client.ShellyError("das Gerät bietet keine Thread-Firmware an")
         ctx["fw_before"] = (await self._call(mac, "Shelly.GetDeviceInfo")).get("ver")
-        await self._call(mac, alt["method"], alt["params"])
-        return f"{alt['title']}" + (f" {alt['version']}" if alt.get("version") else "")
+        ctx["alt"] = alt
+        return await self._install_alt(mac, ctx)
+
+    async def _firmware_unzigbee(self, mac: str, ctx: dict) -> str | None:
+        return await self._z2m_leave(mac)
 
     async def _firmware_wait(self, mac: str, ctx: dict) -> str | None:
+        async def ready() -> str | None:
+            if await self._try(mac, "Thread.GetConfig") is not None:
+                return (await self._try(mac, "Shelly.GetDeviceInfo") or {}).get("ver") or "zurück"
+            return None
+        return await self._await_install(mac, ctx, ready, "mit Thread-Komponente")
+
+    # ── Firmware-Variante wechseln (gemeinsam für alle Abläufe) ────────────────
+    async def _install_alt(self, mac: str, ctx: dict) -> str:
+        """Firmware-Variante anfordern; Antwort und Laufzeit merken, um einen Neustart zu erkennen."""
+        alt = ctx["alt"]
+        ctx["uptime_before"] = ((await self._try(mac, "Sys.GetStatus")) or {}).get("uptime")
+        res = await self._call(mac, alt["method"], alt["params"])
+        ctx["install_res"] = res
+        ctx["install_at"] = time.monotonic()
+        _LOGGER.info("Thread-Assistent %s: %s %s → %s", mac, alt["method"], alt["params"], res)
+        return f"{alt['title']}" + (f" {alt['version']}" if alt.get("version") else "")
+
+    async def _await_install(self, mac: str, ctx: dict, ready, what: str) -> str:
+        """Warten, bis ready() etwas liefert. Startet das Gerät nach INSTALL_RETRY s nicht neu (Laufzeit wächst
+        weiter), den Firmware-Befehl einmal wiederholen – so ging ein Wechsel schon einmal ins Leere."""
         await asyncio.sleep(20)
         deadline = time.monotonic() + FIND_TIMEOUT
+        rebooted, retried, last_up = False, False, ctx.get("uptime_before")
         while time.monotonic() < deadline:
-            if await self._try(mac, "Thread.GetConfig") is not None:
-                info = await self._try(mac, "Shelly.GetDeviceInfo") or {}
-                return info.get("ver")
+            if (done := await ready()) is not None:
+                return done + (" (Befehl wiederholt)" if retried else "")
+            up = ((await self._try(mac, "Sys.GetStatus")) or {}).get("uptime")
+            if up is not None and last_up is not None and up < last_up:
+                rebooted = True
+            last_up = up if up is not None else last_up
+            if not rebooted and not retried and up is not None and time.monotonic() - ctx["install_at"] > INSTALL_RETRY:
+                _LOGGER.warning("Thread-Assistent %s: kein Neustart %d s nach dem Firmware-Befehl – wiederhole ihn",
+                                mac, INSTALL_RETRY)
+                await self._install_alt(mac, ctx)
+                retried = True
             await asyncio.sleep(10)
-        raise client.ShellyError("Gerät ist nach dem Firmware-Wechsel nicht zurück (oder ohne Thread-Komponente)")
+        why = ("Gerät hat neu gestartet, läuft aber nicht " + what) if rebooted else \
+            "Gerät hat den Befehl angenommen, aber nicht neu gestartet – Download fehlgeschlagen?"
+        raise client.ShellyError(f"{why} (Antwort: {ctx.get('install_res')}). Im Webinterface unter Firmware "
+                                 "lässt sich die Variante von Hand installieren")
 
     # Umstellen auf Thread
     async def _switch_snapshot(self, mac: str, ctx: dict) -> str | None:
@@ -500,6 +543,95 @@ class ThreadAssist:
                 return ip
         return None
 
+    # ── Zigbee2MQTT ───────────────────────────────────────────────────────────
+    @staticmethod
+    def _ieee(mac: str) -> str:
+        """Zigbee-Kennung eines Shellys: MAC mit »fffe« in der Mitte (AABBCC|DDEEFF → 0xaabbccfffeddeeff)."""
+        return "0x" + (mac[:6] + "fffe" + mac[6:]).lower()
+
+    def _z2m_has(self, mac: str) -> bool:
+        ident = ("mqtt", f"zigbee2mqtt_{self._ieee(mac)}")
+        return dr.async_get(self.hass).async_get_device(identifiers={ident}) is not None
+
+    async def _z2m_request(self, topic: str, payload: dict, timeout: float = 15) -> dict:
+        """bridge/request/<topic> senden und auf bridge/response/<topic> warten."""
+        import json
+        from homeassistant.components import mqtt
+        tid = f"sm{time.monotonic_ns()}"
+        fut: asyncio.Future = self.hass.loop.create_future()
+
+        @callback
+        def got(msg) -> None:
+            try:
+                data = json.loads(msg.payload)
+            except ValueError:
+                return
+            if data.get("transaction") == tid and not fut.done():
+                fut.set_result(data)
+        unsub = await mqtt.async_subscribe(self.hass, f"{Z2M_BASE}/bridge/response/{topic}", got)
+        try:
+            await mqtt.async_publish(self.hass, f"{Z2M_BASE}/bridge/request/{topic}", json.dumps({**payload, "transaction": tid}))
+            res = await asyncio.wait_for(fut, timeout)
+        except asyncio.TimeoutError as err:
+            raise client.ShellyError(f"Zigbee2MQTT antwortet nicht ({topic})") from err
+        finally:
+            unsub()
+        if res.get("status") != "ok":
+            raise client.ShellyError(f"Zigbee2MQTT: {res.get('error') or res}")
+        return res.get("data") or {}
+
+    async def _z2m_info(self) -> dict | None:
+        """bridge/info (retained) – enthält die Einstellungen, also auch die Sperrliste."""
+        import json
+        from homeassistant.components import mqtt
+        if not self.hass.config_entries.async_loaded_entries("mqtt"):
+            return None
+        fut: asyncio.Future = self.hass.loop.create_future()
+
+        @callback
+        def got(msg) -> None:
+            if not fut.done():
+                try:
+                    fut.set_result(json.loads(msg.payload))
+                except ValueError:
+                    fut.set_result(None)
+        unsub = await mqtt.async_subscribe(self.hass, f"{Z2M_BASE}/bridge/info", got)
+        try:
+            return await asyncio.wait_for(fut, 3)
+        except asyncio.TimeoutError:
+            return None
+        finally:
+            unsub()
+
+    async def _z2m_blocked(self, mac: str) -> bool:
+        info = await self._z2m_info() or {}
+        return self._ieee(mac) in ((info.get("config") or {}).get("blocklist") or [])
+
+    async def _z2m_unblock(self, mac: str) -> str:
+        """Gerät von der Sperrliste nehmen; Zigbee2MQTT übernimmt das erst nach einem Neustart."""
+        info = await self._z2m_info() or {}
+        ieee = self._ieee(mac)
+        rest = [x for x in ((info.get("config") or {}).get("blocklist") or []) if x != ieee]
+        data = await self._z2m_request("options", {"options": {"blocklist": rest}})
+        if data.get("restart_required", True):
+            await self._z2m_request("restart", {}, timeout=10)
+            await asyncio.sleep(40)  # Zigbee2MQTT startet neu
+            return "von der Sperrliste genommen, Zigbee2MQTT neu gestartet"
+        return "von der Sperrliste genommen"
+
+    async def _z2m_leave(self, mac: str) -> str:
+        """Vor dem Wechsel weg von Zigbee: aus Zigbee2MQTT abmelden, ohne zu sperren (sonst klappt ein späteres
+        erneutes Anmelden nicht)."""
+        if not self._z2m_has(mac):
+            return "nicht in Zigbee2MQTT – nichts zu tun"
+        ieee = self._ieee(mac)
+        try:
+            await self._z2m_request("device/remove", {"id": ieee, "block": False, "force": False}, timeout=30)
+            return f"{ieee} abgemeldet"
+        except client.ShellyError:
+            await self._z2m_request("device/remove", {"id": ieee, "block": False, "force": True}, timeout=30)
+            return f"{ieee} entfernt (erzwungen – Gerät hat nicht geantwortet)"
+
     async def _back_check(self, mac: str, ctx: dict) -> str | None:
         host = self._host(mac)[0]
         ctx["old_host"] = host
@@ -588,20 +720,18 @@ class ThreadAssist:
         return await self._set_host_host(mac, ctx)
 
     async def _back_install(self, mac: str, ctx: dict) -> str | None:
-        alt = ctx["alt"]
-        await self._call(mac, alt["method"], alt["params"])
-        return f"{alt['title']}" + (f" {alt['version']}" if alt.get("version") else "")
+        return await self._install_alt(mac, ctx)
+
+    async def _back_unzigbee(self, mac: str, ctx: dict) -> str | None:
+        return await self._z2m_leave(mac)
 
     async def _back_wait(self, mac: str, ctx: dict) -> str | None:
         app = ctx["alt"]["app"]
-        await asyncio.sleep(20)
-        deadline = time.monotonic() + FIND_TIMEOUT
-        while time.monotonic() < deadline:
+
+        async def ready() -> str | None:
             info = await self._try(mac, "Shelly.GetDeviceInfo") or {}
-            if info.get("app") == app:
-                return f"{app} {info.get('ver') or ''}".strip()
-            await asyncio.sleep(10)
-        raise client.ShellyError(f"Gerät ist nach dem Wechsel nicht mit {app} zurück")
+            return f"{app} {info.get('ver') or ''}".strip() if info.get("app") == app else None
+        return await self._await_install(mac, ctx, ready, f"mit {app}")
 
     async def _back_matter(self, mac: str, ctx: dict) -> str | None:
         st = await self._call(mac, "Matter.GetStatus")
@@ -638,6 +768,11 @@ class ThreadAssist:
             if (res or {}).get("restart_required"):
                 await self._reboot_and_wait(mac)
         via = ctx.get("zigbee_via") or self._zigbee_join()
+        if via == "z2m" and await self._z2m_blocked(mac):
+            if not ctx.get("z2m_unblock"):
+                raise client.ShellyError(f"{self._ieee(mac)} steht auf der Sperrliste von Zigbee2MQTT – im Dialog "
+                                         "»von der Sperrliste nehmen« wählen")
+            notes.append(await self._z2m_unblock(mac))
         if via and via != "none":
             notes.append("Anmeldung offen: " + await self._open_join(via))
         else:

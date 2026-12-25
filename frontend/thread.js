@@ -47,7 +47,8 @@ export async function threadDialog(panel, mac) {
         (st.matter_device ? ` · in HA: ${st.matter_device.name}` : "")) : null,
       code ? h("div", { class: "small" }, h("p", {}, "Matter-Code: ", h("b", {}, code.manual_code), h("span", { class: "muted" }, ` · QR: ${code.qr_code}`))) : null,
       act.firmware ? h("p", { class: "small sev-warning" }, "Der Firmware-Wechsel nutzt dieselben Befehle wie das Webinterface (nicht in der " +
-        "Shelly-API-Doku). Das Gerät startet neu und bleibt zunächst im WLAN. Skripte, BTHome und Bluetooth-Funktionen fallen weg.") : null,
+        "Shelly-API-Doku). Das Gerät startet neu und bleibt zunächst im WLAN. Skripte, BTHome und Bluetooth-Funktionen fallen weg." +
+        (st.z2m_device ? " Vorher wird es aus Zigbee2MQTT abgemeldet (ohne Sperre)." : "")) : null,
       act.switch ? h("p", { class: "small sev-warning" }, "Beim Umstellen schaltet das Gerät WLAN ab und startet neu. Erreichbar ist es danach nur über " +
         "den Border Router (IPv6). Das Webinterface lädt über Thread sehr langsam – der Manager braucht es nicht. " +
         "Skripte, BTHome und Bluetooth-Funktionen gibt es mit der Thread-Firmware nicht.") : null,
@@ -75,7 +76,9 @@ export async function threadDialog(panel, mac) {
     const removeBox = h("input", { type: "checkbox", checked: true });
     // Wo sich das Gerät anmelden soll – nur dort wird die Anmeldung geöffnet, sonst greift womöglich ein anderes Netz zu
     const joins = Object.entries(st.zigbee_joins ?? {});
-    const viaSel = h("select", {}, joins.map(([k, label]) => h("option", { value: k }, label)), h("option", { value: "none" }, "Keins – Anmeldung selbst öffnen"));
+    const viaSel = h("select", {}, joins.map(([k, label]) => h("option", { value: k }, k === "hue" ? `${label} – nimmt Shellys bisher nicht an` : label)),
+      h("option", { value: "none" }, "Keins – Anmeldung selbst öffnen"));
+    const unblockBox = h("input", { type: "checkbox", checked: true });
     const lines = [
       pairOnly ? "Schaltet Zigbee im Gerät ein, öffnet die Anmeldung im gewählten Zigbee-Netz und lässt das Gerät suchen." : null,
       !pairOnly && st.matter_device ? (target === "zigbee"
@@ -89,6 +92,9 @@ export async function threadDialog(panel, mac) {
       target === "matter" ? "Matter über WLAN braucht mDNS zwischen HA und dem Gerät (über Thread erledigt das der Border Router). " +
         "Ist mDNS im Gerätenetz gesperrt, klappt die Matter-Kopplung nicht – das Gerät läuft dann normal über die Shelly-Integration." : null,
       target === "zigbee" ? h("label", {}, "Anmelden an: ", viaSel) : null,
+      target === "zigbee" && st.zigbee_blocked ? h("label", {}, unblockBox,
+        " Gerät steht auf der Sperrliste von Zigbee2MQTT – davon nehmen (Zigbee2MQTT startet dafür kurz neu)") : null,
+      target !== "zigbee" && st.z2m_device ? "Das Gerät wird vorher aus Zigbee2MQTT abgemeldet (ohne Sperre – es lässt sich später wieder anmelden)." : null,
       target === "zigbee" ? "WLAN und Zigbee laufen parallel: Shelly-Integration und Shelly Manager behalten das Gerät, " +
         "zusätzlich erscheint es in Zigbee2MQTT bzw. ZHA." : null,
       !pairOnly && st.transport === "thread" ? "Wichtig: Das gespeicherte WLAN muss stimmen. Sonst ist das Gerät nur noch mit langem Tastendruck " +
@@ -99,7 +105,8 @@ export async function threadDialog(panel, mac) {
     dlg.setActions([
       { label: "Abbrechen", onclick: () => { draw(); return false; } },
       { label: "Starten", danger: !pairOnly, onclick: () => {
-        const extra = { matter_remove: target === "zigbee" || removeBox.checked, ...(target === "zigbee" ? { zigbee_via: viaSel.value } : {}) };
+        const extra = { matter_remove: target === "zigbee" || removeBox.checked,
+          ...(target === "zigbee" ? { zigbee_via: viaSel.value, z2m_unblock: !!st.zigbee_blocked && unblockBox.checked } : {}) };
         run(pairOnly ? "zigbee" : `to_${target}`, null, extra);
         return false;
       } },
