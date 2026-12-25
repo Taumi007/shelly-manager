@@ -8,6 +8,7 @@ Konfiguration und Status liest der Manager aus dem bereits verbundenen Gerät de
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 import time
@@ -66,6 +67,8 @@ class Manager:
         self.mdns_enabled: bool = opts.get(CONF_MDNS, DEFAULT_MDNS)
         self.full_interval: int = opts.get(CONF_FULL_INTERVAL, DEFAULT_FULL_INTERVAL)
         self.sem = asyncio.Semaphore(opts.get(CONF_CONCURRENCY, DEFAULT_CONCURRENCY))
+        # Thread-Geräte teilen sich einen langsamen Funkkanal: höchstens eines gleichzeitig abfragen
+        self.thread_sem = asyncio.Semaphore(1)
         self.busy: dict[str, str] = {}  # mac -> queued | running
         self.scan_state: dict[str, Any] = {"running": False}
         self._unsubs: list[CALLBACK_TYPE] = []
@@ -447,7 +450,8 @@ class Manager:
             dev = devices[mac]
             try:
                 if dev.get("host") and dev.get("gen") != 1 and not dev.get("sleeping"):
-                    async with self.sem:
+                    lane = self.thread_sem if client.is_ipv6(dev["host"]) else contextlib.nullcontext()
+                    async with lane, self.sem:
                         self._set_busy(mac, "running")
                         await self._fetch(mac, dev)
             finally:

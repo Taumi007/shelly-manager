@@ -73,6 +73,25 @@ def test_assess_other_network_and_no_firmware() -> None:
     assert _ids(r) == {"model": "blocked"}
 
 
+def test_variant_and_alternative() -> None:
+    assert tn.variant("Mini1PMG4TH") == "thread" and tn.variant("Mini1PMG4ZB") == "zigbee"
+    assert tn.variant("Mini1PMG4", "Shelly Mini 1 PM Gen4 with Matter") == "matter"
+    # Gerät auf Thread-Firmware: sys.alt bietet nur Matter und Zigbee an (wie beim Testgerät)
+    alt = {"Mini1PMG4": {"name": "Shelly Mini 1 PM Gen4", "desc": "with Matter", "stable": {"version": "2.2.2"}},
+           "Mini1PMG4ZB": {"name": "Shelly Mini 1 PM Gen4", "desc": "with Zigbee", "stable": {"version": "2.2.2"}}}
+    assert tn.thread_alternative({}, alt) is None
+    # WLAN-Firmware: Thread-Variante herunterladbar (nur Beta)
+    alt2 = {"Mini1PMG4TH": {"name": "Shelly Mini 1 PM Gen4", "desc": "with Thread", "beta": {"version": "2.3.0-beta2"}}}
+    a = tn.thread_alternative(None, alt2)
+    assert a["method"] == "Shelly.InstallAlt" and a["params"] == {"app": "Mini1PMG4TH", "stage": "beta"}
+    assert a["version"] == "2.3.0-beta2"
+    # schon im Flash: umschalten statt herunterladen
+    a = tn.thread_alternative({"Mini1PMG4TH": "Matter over Thread"}, alt2)
+    assert a["method"] == "Shelly.SetAlternative" and a["params"] == {"name": "Mini1PMG4TH"}
+    r = tn.assess({"model_id": "S4SW-001P8EU", "reachable": True, "thread_cfg": None, "thread_alt": a, "ha_dataset": {}})
+    assert {x["id"]: x["action"] for x in r["steps"]}["firmware"] == "firmware"
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

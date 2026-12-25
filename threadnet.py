@@ -17,6 +17,40 @@ THREAD_MODELS = {
 CONNECTED = ("child", "router", "leader")
 
 
+def variant(app: str | None, title: str | None = "") -> str | None:
+    """Firmware-Variante erkennen – wie das Webinterface (App-Endung TH/ZB, sonst Text)."""
+    app, title = app or "", title or ""
+    if "thread" in title.lower() or app.endswith("TH"):
+        return "thread"
+    if "zigbee" in title.lower() or app.endswith("ZB"):
+        return "zigbee"
+    if "matter" in title.lower():
+        return "matter"
+    return None
+
+
+def thread_alternative(slots: dict | None, alt: dict | None) -> dict | None:
+    """Thread-Variante aus Shelly.ListAlternatives (schon im Flash: {app: titel}) und sys.alt (herunterladbar).
+
+    Ergebnis: {"app", "title", "method", "params", "version"} oder None.
+    Shelly.SetAlternative {name} schaltet auf eine vorhandene Variante um, Shelly.InstallAlt {app, stage}
+    lädt sie herunter (beide nur im Webinterface verwendet, nicht in der API-Doku).
+    """
+    for app, title in (slots or {}).items():
+        if variant(app, title if isinstance(title, str) else "") == "thread":
+            return {"app": app, "title": title, "method": "Shelly.SetAlternative", "params": {"name": app},
+                    "version": None}
+    for app, info in (alt or {}).items():
+        info = info or {}
+        if variant(app, f"{info.get('name', '')} {info.get('desc', '')}") != "thread":
+            continue
+        stage = "stable" if info.get("stable") else "beta" if info.get("beta") else None
+        if stage:
+            return {"app": app, "title": info.get("name") or app, "method": "Shelly.InstallAlt",
+                    "params": {"app": app, "stage": stage}, "version": (info.get(stage) or {}).get("version")}
+    return None
+
+
 def parse_dataset(tlv_hex: str | None) -> dict[str, Any]:
     """Aktiven Thread-Datensatz (TLV, hex) lesen – ohne den Netzwerkschlüssel herauszugeben."""
     out: dict[str, Any] = {}
@@ -96,9 +130,13 @@ def assess(s: dict[str, Any]) -> dict[str, Any]:
         return {"steps": steps, "on_thread": on_thread, "ready": False}
     if has_fw:
         step("firmware", "done", "Thread-Firmware installiert")
+    elif s.get("thread_alt"):
+        a = s["thread_alt"]
+        step("firmware", "todo", f"Thread-Firmware installieren: {a.get('title')}"
+             + (f" {a['version']}" if a.get("version") else "") + " (Gerät startet neu)", "firmware")
     else:
-        step("firmware", "todo", "Thread-Firmware fehlt – im Webinterface unter »Firmware« die Variante mit Thread "
-             "installieren (2.2.2 oder 2.3.0-beta1 vorher nötig)", "open_web")
+        step("firmware", "todo", "Thread-Firmware fehlt – erst auf 2.2.2 oder 2.3.0-beta1 aktualisieren, "
+             "dann bietet das Gerät die Thread-Variante an", "open_web")
     if not ds.get("has_key"):
         step("dataset", "blocked", "HA kennt kein bevorzugtes Thread-Netz (Einstellungen → Thread)")
     else:

@@ -21,6 +21,7 @@ PROBE_TIMEOUT = aiohttp.ClientTimeout(total=2)
 THREAD_TIMEOUT = aiohttp.ClientTimeout(total=25)
 THREAD_PROBE_TIMEOUT = aiohttp.ClientTimeout(total=10)
 AUTH_RE = re.compile(r'(\w+)="?([^",]*)"?')
+READ_RE = re.compile(r"^[A-Za-z0-9]+\.(Get|List|Check)")  # lesende Methoden: dürfen wiederholt werden
 
 
 class ShellyError(Exception):
@@ -93,7 +94,7 @@ async def probe(session: aiohttp.ClientSession, host: str, port: int | None = No
 
 
 async def rpc(session: aiohttp.ClientSession, host: str, method: str, params: dict | None = None, *,
-              port: int | None = None, password: str | None = None) -> Any:
+              port: int | None = None, password: str | None = None, _retry: bool = True) -> Any:
     uri = "/rpc"
     body = {"id": 1, "method": method}
     if params:
@@ -113,6 +114,8 @@ async def rpc(session: aiohttp.ClientSession, host: str, method: str, params: di
             else:
                 data = await resp.json(content_type=None)
     except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as err:
+        if _retry and is_ipv6(host) and READ_RE.match(method):
+            return await rpc(session, host, method, params, port=port, password=password, _retry=False)
         raise ShellyError(f"nicht erreichbar ({type(err).__name__})") from err
     except ValueError as err:
         raise ShellyError("ungültige Antwort") from err
@@ -126,9 +129,45 @@ async def fetch_all(session: aiohttp.ClientSession, host: str, *, port: int | No
                     password: str | None = None) -> dict[str, Any]:
     """Geräteinfo, Konfiguration und Status nacheinander (nie parallel auf dasselbe Gerät)."""
     info = await rpc(session, host, "Shelly.GetDeviceInfo", port=port, password=password)
+    if is_ipv6(host):
+        # Über Thread kleine Häppchen statt zwei großer Antworten (wie das Webinterface)
+        try:
+            config, status = await fetch_components(session, host, port=port, password=password)
+            return {"info": info, "config": config, "status": status}
+        except ShellyError as err:
+            if isinstance(err, AuthRequired):
+                raise
     config = await rpc(session, host, "Shelly.GetConfig", port=port, password=password)
     status = await rpc(session, host, "Shelly.GetStatus", port=port, password=password)
     return {"info": info, "config": config, "status": status}
+
+
+async def fetch_components(session: aiohttp.ClientSession, host: str, *, port: int | None = None,
+                           password: str | None = None, max_pages: int = 40) -> tuple[dict, dict]:
+    """Konfiguration und Status seitenweise über Shelly.GetComponents (offset/total), als GetConfig/GetStatus-Form."""
+    config: dict[str, Any] = {}
+    status: dict[str, Any] = {}
+    total = None
+    seen = 0
+    for _ in range(max_pages):
+        res = await rpc(session, host, "Shelly.GetComponents", {"offset": seen, "include": ["config", "status"]},
+                        port=port, password=password) or {}
+        comps = res.get("components") or []
+        total = res.get("total", total)
+        for c in comps:
+            key = c.get("key")
+            if not key:
+                continue
+            if "config" in c:
+                config[key] = c["config"]
+            if "status" in c:
+                status[key] = c["status"]
+        seen += len(comps)
+        if not comps or (total is not None and seen >= total):
+            break
+    if "sys" not in config:
+        raise ShellyError("unvollständige Komponentenliste")
+    return config, status
 
 
 def expand_ranges(ranges: list[str], limit: int) -> list[str]:

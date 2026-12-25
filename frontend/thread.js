@@ -45,6 +45,8 @@ export async function threadDialog(panel, mac) {
         `${st.matter.commissionable ? "koppelbar" : "Kopplungsfenster zu"}` +
         (st.matter_device ? ` · in HA: ${st.matter_device.name}` : "")) : null,
       code ? h("div", { class: "small" }, h("p", {}, "Matter-Code: ", h("b", {}, code.manual_code), h("span", { class: "muted" }, ` · QR: ${code.qr_code}`))) : null,
+      act.firmware ? h("p", { class: "small sev-warning" }, "Der Firmware-Wechsel nutzt dieselben Befehle wie das Webinterface (nicht in der " +
+        "Shelly-API-Doku). Das Gerät startet neu und bleibt zunächst im WLAN. Skripte, BTHome und Bluetooth-Funktionen fallen weg.") : null,
       act.switch ? h("p", { class: "small sev-warning" }, "Beim Umstellen schaltet das Gerät WLAN ab und startet neu. Erreichbar ist es danach nur über " +
         "den Border Router (IPv6). Das Webinterface lädt über Thread sehr langsam – der Manager braucht es nicht. " +
         "Skripte, BTHome und Bluetooth-Funktionen gibt es mit der Thread-Firmware nicht.") : null,
@@ -55,6 +57,7 @@ export async function threadDialog(panel, mac) {
       try { code = await panel.hass.callWS({ type: "shelly_manager/thread/code", mac }); draw(); } catch (err) { panel.toast?.(String(err.message ?? err)); }
       return false;
     } });
+    if (act.firmware) actions.push({ label: "Thread-Firmware installieren", danger: true, onclick: () => { run("firmware"); return false; } });
     if (act.switch) actions.push({ label: "Auf Thread umstellen", danger: true, onclick: () => { run("switch"); return false; } });
     if (act.set_host || st.on_thread) actions.push({ label: "IPv6 übernehmen", onclick: () => { run("set_host", hostInput.value.trim()); return false; } });
     if (act.commission) actions.push({ label: "In Matter einbinden", primary: true, onclick: () => { run("commission"); return false; } });

@@ -812,7 +812,7 @@ async def ws_thread_code(hass: HomeAssistant, connection, msg) -> None:
 
 @websocket_api.require_admin
 @websocket_api.websocket_command({vol.Required("type"): "shelly_manager/thread/start", vol.Required("mac"): str,
-                                  vol.Required("action"): vol.In(["switch", "set_host", "commission", "undo"]),
+                                  vol.Required("action"): vol.In(["firmware", "switch", "set_host", "commission", "undo"]),
                                   vol.Optional("host"): str, vol.Optional("op_id"): str})
 @callback
 def ws_thread_start(hass: HomeAssistant, connection, msg) -> None:

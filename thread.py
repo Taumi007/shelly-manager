@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.helpers import device_registry as dr
 
 from . import client
-from .threadnet import assess, parse_dataset, routable_ip6, same_ip
+from .threadnet import assess, parse_dataset, routable_ip6, same_ip, thread_alternative
 
 if TYPE_CHECKING:
     from .inventory import Manager
@@ -26,6 +26,7 @@ FIND_TIMEOUT = 600      # s: so lange nach dem Umstellen auf die neue IPv6-Adres
 REACH_TIMEOUT = 300     # s: so lange nach einem Neustart warten, bis das Gerät antwortet
 
 STEP_LABELS = {
+    "firmware": {"install": "Thread-Firmware installieren", "wait": "Warten, bis das Gerät mit der neuen Firmware zurück ist"},
     "switch": {"snapshot": "WLAN-Einstellungen sichern (für »Zurück auf WLAN«)",
                "join": "Thread-Netz von HA ins Gerät schreiben und Thread einschalten",
                "reboot": "Gerät neu starten",
@@ -130,6 +131,10 @@ class ThreadAssist:
             reachable = s["thread_cfg"] is not None or info is not None
             if s["thread_cfg"] is not None:
                 s["thread_status"] = await self._try(mac, "Thread.GetStatus")
+            if reachable and s["thread_cfg"] is None:
+                sys_st = await self._try(mac, "Sys.GetStatus") or {}
+                slots = await self._try(mac, "Shelly.ListAlternatives")
+                s["thread_alt"] = thread_alternative(slots, sys_st.get("alt"))
             if reachable:
                 s["wifi_cfg"] = await self._try(mac, "WiFi.GetConfig")
                 s["matter_cfg"] = await self._try(mac, "Matter.GetConfig")
@@ -201,6 +206,27 @@ class ThreadAssist:
                 return
             await asyncio.sleep(5)
         raise client.ShellyError("Gerät meldet sich nach dem Neustart nicht")
+
+    # Firmware-Variante wechseln (Methoden des Webinterfaces)
+    async def _firmware_install(self, mac: str, ctx: dict) -> str | None:
+        sys_st = await self._call(mac, "Sys.GetStatus")
+        slots = await self._try(mac, "Shelly.ListAlternatives")
+        alt = thread_alternative(slots, sys_st.get("alt"))
+        if alt is None:
+            raise client.ShellyError("das Gerät bietet keine Thread-Firmware an")
+        ctx["fw_before"] = (await self._call(mac, "Shelly.GetDeviceInfo")).get("ver")
+        await self._call(mac, alt["method"], alt["params"])
+        return f"{alt['title']}" + (f" {alt['version']}" if alt.get("version") else "")
+
+    async def _firmware_wait(self, mac: str, ctx: dict) -> str | None:
+        await asyncio.sleep(20)
+        deadline = time.monotonic() + FIND_TIMEOUT
+        while time.monotonic() < deadline:
+            if await self._try(mac, "Thread.GetConfig") is not None:
+                info = await self._try(mac, "Shelly.GetDeviceInfo") or {}
+                return info.get("ver")
+            await asyncio.sleep(10)
+        raise client.ShellyError("Gerät ist nach dem Firmware-Wechsel nicht zurück (oder ohne Thread-Komponente)")
 
     # Umstellen auf Thread
     async def _switch_snapshot(self, mac: str, ctx: dict) -> str | None:
