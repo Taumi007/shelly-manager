@@ -12,6 +12,7 @@ import { virtualView } from "./virtual.js";
 import { backupsView, createDialog as backupDialog } from "./backups.js";
 import { migrationDialog } from "./migration.js";
 import { resetDialog } from "./reset.js";
+import { threadDialog } from "./thread.js";
 import { orphansDialog, refsManualDialog } from "./refs.js";
 import { addToHaDialog, modal, rebootDialog, renameItemDialog } from "./dialogs.js";
 import { entityDialog, namesDialog } from "./dialogs.js";
@@ -754,6 +755,8 @@ class ShellyManagerPanel extends HTMLElement {
       ids.length ? this.item("Entity-IDs prüfen", MDI.tag, () => entityDialog(this, [r.mac])) : null,
       r.has_config && r.gen !== 1 ? this.item("Fallback-Modus …", MDI.radar, () => fallbackDialog(this, r.mac),
         { sub: r.fallback?.enabled ? `aktiv · ${r.fallback.bindings} Belegung(en)` : "Tasten steuern ohne HA" }) : null,
+      r.gen >= 4 && (r.host || r.in_ha) ? this.item("Thread und Matter …", MDI.radar, () => threadDialog(this, r.mac),
+        { sub: r.transport === "thread" ? "läuft über Thread (IPv6)" : "Auf Thread umstellen, Matter-Kopplung" }) : null,
       h("div", { class: "sep" }),
       r.host ? this.item("Neu starten …", MDI.refresh, () => this.confirmReboot([r.mac])) : null,
       !r.in_ha && r.host && r.gen !== 1 ? this.item("In Home Assistant einrichten …", MDI.ha, () => addToHaDialog(this, r),

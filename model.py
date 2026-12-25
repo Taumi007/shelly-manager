@@ -26,6 +26,12 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable
 
+
+def _url_host(host: str) -> str:
+    """IPv6 (Thread) in eckige Klammern."""
+    return f"[{host.strip('[]')}]" if ":" in host else host
+
+
 try:
     from .naming import RULES, ambiguous, check as check_rules, suggest as suggest_name
 except ImportError:  # eigenständig geladen (Tests)
@@ -678,7 +684,8 @@ def build_row(dev: dict, areas_by_id: dict[str, str]) -> dict:
         "model": dev.get("model") or info.get("model"), "model_id": dev.get("model_id") or info.get("model"),
         "app": info.get("app") or dev.get("app"), "gen": dev.get("gen") or info.get("gen"),
         "host": host, "port": port,
-        "url": f"http://{host}" + ("" if port in (80, None) else f":{port}") if host else None,
+        "url": f"http://{_url_host(host)}" + ("" if port in (80, None) else f":{port}") if host else None,
+        "transport": "thread" if host and ":" in host else ("wifi" if host else None),
         "fw": info.get("ver") or dev.get("fw"), "fw_id": info.get("fw_id"),
         "update": _get(upd, "stable", "version"), "beta": _get(upd, "beta", "version"),
         "uptime": _get(status, "sys", "uptime"),

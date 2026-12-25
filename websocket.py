@@ -11,6 +11,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
+from . import client
 from .config_flow import parse_ranges
 from .const import DOMAIN, SIGNAL_EVENT
 from .model import build_row
@@ -787,6 +788,44 @@ async def ws_selfuse_set(hass: HomeAssistant, connection, msg) -> None:
     hass.async_create_task(hass.config_entries.async_reload(m.entry.entry_id))
 
 
+@websocket_api.websocket_command({vol.Required("type"): "shelly_manager/thread/state", vol.Required("mac"): str})
+@websocket_api.async_response
+async def ws_thread_state(hass: HomeAssistant, connection, msg) -> None:
+    """Thread-Assistent: Zustand des Geräts (Thread, IPv6, Matter) und die nächsten Schritte."""
+    if (m := _manager(hass, connection, msg)) is None:
+        return
+    connection.send_result(msg["id"], await m.thread.state(msg["mac"]))
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "shelly_manager/thread/code", vol.Required("mac"): str})
+@websocket_api.async_response
+async def ws_thread_code(hass: HomeAssistant, connection, msg) -> None:
+    """Matter-Code (QR und manueller Code) aus dem Gerät lesen."""
+    if (m := _manager(hass, connection, msg)) is None:
+        return
+    try:
+        connection.send_result(msg["id"], await m.thread.setup_code(msg["mac"]))
+    except client.ShellyError as err:
+        connection.send_error(msg["id"], "thread", str(err))
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "shelly_manager/thread/start", vol.Required("mac"): str,
+                                  vol.Required("action"): vol.In(["switch", "set_host", "commission", "undo"]),
+                                  vol.Optional("host"): str, vol.Optional("op_id"): str})
+@callback
+def ws_thread_start(hass: HomeAssistant, connection, msg) -> None:
+    if (m := _manager(hass, connection, msg)) is None:
+        return
+    if msg["mac"].upper() in m.busy:
+        connection.send_error(msg["id"], "busy", "Gerät wird gerade bearbeitet")
+        return
+    from .thread import STEP_LABELS
+    order = m.thread.start(msg["mac"], msg["action"], msg.get("op_id"), msg.get("host"))
+    connection.send_result(msg["id"], {"steps": [{"id": s, "label": STEP_LABELS[msg["action"]][s]} for s in order]})
+
+
 MAPPING = vol.Schema({str: str})
 
 
@@ -1124,5 +1163,6 @@ def async_register_commands(hass: HomeAssistant) -> None:
                 ws_virtual_list, ws_virtual_sources, ws_virtual_check, ws_virtual_fix_ip, ws_virtual_save,
                 ws_virtual_deploy, ws_virtual_sensor, ws_virtual_remove, ws_virtual_state, ws_virtual_diag,
                 ws_backups_list, ws_backups_get, ws_backups_create, ws_backups_delete, ws_backups_import,
-                ws_migrate_preview, ws_migrate_start, ws_migrate_cancel, ws_fallback_hue_set, ws_fallback_hue_check, ws_selfuse_set):
+                ws_migrate_preview, ws_migrate_start, ws_migrate_cancel, ws_fallback_hue_set, ws_fallback_hue_check, ws_selfuse_set,
+                ws_thread_state, ws_thread_code, ws_thread_start):
         websocket_api.async_register_command(hass, cmd)

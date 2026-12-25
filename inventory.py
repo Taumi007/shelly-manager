@@ -86,6 +86,7 @@ class Manager:
         self.virtual = None  # virtual.Virtual
         self.backups = None  # backups.Backups
         self.migration = None  # migration.Migration
+        self.thread = None  # thread.ThreadAssist
         self._unifi_probed: dict[str, float] = {}
         self._live_since: dict[str, tuple[int, float]] = {}  # mac → (Geräteobjekt der Shelly-Integration, seit wann)
 
@@ -745,7 +746,7 @@ class Manager:
             if not await info.async_request(aiozc.zeroconf, 3000):
                 return
             addrs = info.parsed_addresses()
-            host = next((a for a in addrs if ":" not in a), None)
+            host = client.pick_address(addrs)
             if not host:
                 return
             port = info.port if info.port not in (80, None) else None

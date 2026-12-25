@@ -17,6 +17,9 @@ import aiohttp
 
 TIMEOUT = aiohttp.ClientTimeout(total=8)
 PROBE_TIMEOUT = aiohttp.ClientTimeout(total=2)
+# Thread ist langsam (max. 250 kbit/s, kleine Funkpakete, mehrere Sprünge): großzügigere Zeitlimits
+THREAD_TIMEOUT = aiohttp.ClientTimeout(total=25)
+THREAD_PROBE_TIMEOUT = aiohttp.ClientTimeout(total=10)
 AUTH_RE = re.compile(r'(\w+)="?([^",]*)"?')
 
 
@@ -28,8 +31,29 @@ class AuthRequired(ShellyError):
     pass
 
 
+def is_ipv6(host: str | None) -> bool:
+    try:
+        return isinstance(ipaddress.ip_address((host or "").strip("[]")), ipaddress.IPv6Address)
+    except ValueError:
+        return False
+
+
+def url_host(host: str) -> str:
+    """IPv6-Adressen (Thread) für URLs in eckige Klammern setzen."""
+    return f"[{host.strip('[]')}]" if is_ipv6(host) else host
+
+
 def _base(host: str, port: int | None) -> str:
-    return f"http://{host}" + ("" if port in (None, 80) else f":{port}")
+    return f"http://{url_host(host)}" + ("" if port in (None, 80) else f":{port}")
+
+
+def pick_address(addrs: list[str]) -> str | None:
+    """Aus mDNS-Adressen wählen: IPv4 vor IPv6, bei IPv6 keine link-lokalen (fe80::)."""
+    v4 = [a for a in addrs if not is_ipv6(a)]
+    if v4:
+        return v4[0]
+    v6 = [a for a in addrs if is_ipv6(a) and not ipaddress.ip_address(a).is_link_local]
+    return v6[0] if v6 else None
 
 
 def _digest(www: str, password: str, method: str, uri: str) -> str:
@@ -52,6 +76,8 @@ def _digest(www: str, password: str, method: str, uri: str) -> str:
 async def probe(session: aiohttp.ClientSession, host: str, port: int | None = None,
                 timeout: aiohttp.ClientTimeout = PROBE_TIMEOUT) -> dict[str, Any] | None:
     """GET /shelly (ohne Auth): Identität, Modell, Generation. None, wenn kein Shelly."""
+    if is_ipv6(host) and timeout is PROBE_TIMEOUT:
+        timeout = THREAD_PROBE_TIMEOUT
     try:
         async with session.get(f"{_base(host, port)}/shelly", timeout=timeout) as resp:
             if resp.status != 200:
@@ -73,13 +99,14 @@ async def rpc(session: aiohttp.ClientSession, host: str, method: str, params: di
     if params:
         body["params"] = params
     url = f"{_base(host, port)}{uri}"
+    timeout = THREAD_TIMEOUT if is_ipv6(host) else TIMEOUT
     try:
-        async with session.post(url, json=body, timeout=TIMEOUT) as resp:
+        async with session.post(url, json=body, timeout=timeout) as resp:
             if resp.status == 401:
                 if not password:
                     raise AuthRequired("Passwort erforderlich")
                 header = _digest(resp.headers.get("WWW-Authenticate", ""), password, "POST", uri)
-                async with session.post(url, json=body, timeout=TIMEOUT, headers={"Authorization": header}) as r2:
+                async with session.post(url, json=body, timeout=timeout, headers={"Authorization": header}) as r2:
                     if r2.status == 401:
                         raise AuthRequired("Passwort falsch")
                     data = await r2.json(content_type=None)

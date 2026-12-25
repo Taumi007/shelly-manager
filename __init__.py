@@ -28,6 +28,7 @@ from .refs import Refs
 from .virtual import Virtual
 from .backups import Backups
 from .migration import Migration
+from .thread import ThreadAssist
 from .websocket import async_register_commands
 
 _LOGGER = logging.getLogger(__name__)
@@ -61,6 +62,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ShellyManagerConfigEntry
     manager.migration = Migration(manager)
     manager.refs = Refs(hass)
     manager.virtual = Virtual(manager)
+    manager.thread = ThreadAssist(manager)
     entry.runtime_data = manager
     await manager.async_start()
     manager.provision.async_start()
