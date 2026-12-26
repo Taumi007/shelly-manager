@@ -451,7 +451,9 @@ def problems(dev: dict, names: dict | None = None, rules: list[dict] | None = No
     ha = dev.get("ha")
     sh = dev.get("shelly") or {}
     config, status = sh.get("config"), sh.get("status")
-    if ha is None:
+    if ha is None and dev.get("ignored"):
+        add("ignored", "info", "In Home Assistant auf »Ignorieren« gesetzt")
+    elif ha is None:
         add("not_in_ha", "warning", "Im Netzwerk gefunden, aber nicht in Home Assistant eingebunden")
     elif ha.get("entry_state") not in (None, "loaded"):
         add("entry_state", "error", f"Shelly-Integration kann das Gerät nicht laden: {ha.get('entry_state')}")
@@ -727,6 +729,7 @@ def build_row(dev: dict, areas_by_id: dict[str, str]) -> dict:
         "sleeping": bool(dev.get("sleeping")),
         "sources": sorted(dev.get("sources") or []),
         "in_ha": bool(dev.get("ha")),
+        "ignored": bool(dev.get("ignored")),
         "ha_device_id": ha.get("device_id"), "ha_entry_id": ha.get("entry_id"), "entry_title": ha.get("entry_title"),
         "ha_state": ha.get("entry_state"), "available": ha.get("available") if ha else None,
         "entity_ids": ha.get("entity_ids") or [],

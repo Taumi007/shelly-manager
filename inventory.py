@@ -242,6 +242,8 @@ class Manager:
         dev = {
             "mac": mac, "host": d.get("host"), "port": d.get("port"), "gen": d.get("gen"),
             "model_id": d.get("model"), "sleeping": bool(d.get("sleep_period")), "sources": ["ha"],
+            # In HA auf »Ignorieren« gesetzt: kein Gerät, aber auch kein Fund, der eingerichtet werden soll
+            "ignored": entry.source == "ignore",
             "ha": self._ha_part(entry, mac, dev_reg, ent_reg),
             "helpers": [h for h in helpers if h["entry_id"] == entry.entry_id],
         }

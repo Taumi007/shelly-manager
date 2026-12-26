@@ -565,6 +565,24 @@ class ShellyManagerPanel extends HTMLElement {
           h("button", { class: "btn", style: { height: "28px" }, onclick: () => migrationDialog(this, { target: { mac } }) }, icon(MDI.restore, 14), "Ersetzt altes Gerät …"),
           h("button", { class: "btn", style: { height: "28px" }, onclick: async () => { await this.hass.callWS({ type: "shelly_manager/new/dismiss", mac }); } }, "Ausblenden")))) : null,
     ].filter(Boolean));
+    // Abschnitte einklappbar, lange Listen mit eigenem Scrollbalken (sonst schiebt der Banner die Tabelle weg)
+    const folded = (this.newFolded ??= new Set(storage("shelly_manager.new_folded", [])));
+    for (const sec of this.newCard.querySelectorAll(":scope > .newsec")) {
+      const head = sec.querySelector(":scope > .newhead");
+      const key = head.textContent.replace(/\s*\(\d+\)\s*$/, "");
+      const list = h("div", { class: "newlist" }, ...[...sec.children].filter((c) => c !== head));
+      const chev = icon(folded.has(key) ? MDI.right : MDI.down, 16);
+      head.prepend(chev);
+      head.classList.add("fold");
+      head.title = "Ein-/ausklappen";
+      list.hidden = folded.has(key);
+      head.onclick = () => {
+        folded.has(key) ? folded.delete(key) : folded.add(key);
+        store("shelly_manager.new_folded", [...folded]);
+        this.renderNewCard();
+      };
+      sec.append(list);
+    }
   }
 
   async restoreProvision(c) {

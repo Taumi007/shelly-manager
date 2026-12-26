@@ -100,9 +100,12 @@ header { display: flex; align-items: center; gap: 10px; height: var(--header-hei
 .toolbar { display: flex; align-items: center; gap: 8px; padding: 8px 16px; border-bottom: 1px solid var(--sm-div); flex-wrap: wrap; min-height: 48px; }
 .toolbar .count { color: var(--sm-sub); font-size: 13px; margin-right: 4px; }
 .toolbar[hidden] { display: none; }
-.newcard { margin: 10px 16px 0; padding: 10px 14px; border: 1px solid var(--sm-accent); border-radius: 12px; background: var(--sm-sel); display: flex; flex-direction: column; gap: 10px; }
+.newcard { max-height: 45vh; overflow-y: auto; flex-shrink: 0; margin: 10px 16px 0; padding: 10px 14px; border: 1px solid var(--sm-accent); border-radius: 12px; background: var(--sm-sel); display: flex; flex-direction: column; gap: 10px; }
 .newcard[hidden] { display: none; }
 .newhead { display: flex; align-items: center; gap: 8px; font-weight: 500; margin-bottom: 4px; }
+.newhead.fold { cursor: pointer; user-select: none; }
+.newlist { max-height: 30vh; overflow-y: auto; }
+.newlist[hidden] { display: none; }
 .newitem { display: flex; align-items: center; gap: 10px; padding: 4px 0 4px 24px; font-size: 13.5px; }
 .wzsteps { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
 .wzstep { font-size: 12.5px; padding: 3px 10px; border-radius: 12px; background: var(--sm-raised); color: var(--sm-sub); }
