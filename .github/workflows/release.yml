@@ -33,4 +33,6 @@ jobs:
           awk -v v="$VERSION" '/^## /{p = ($2 == v); next} p' CHANGELOG.md > notes.md
           title=$(grep -m1 "^## $VERSION" CHANGELOG.md | sed 's/^## //')
           [ -s notes.md ] || echo "Version $VERSION" > notes.md
-          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "${title:-$VERSION}" --notes-file notes.md
+          pre=""
+          case "$VERSION" in *a*|*b*|*rc*) pre="--prerelease";; esac  # Beta: in HACS nur mit »Beta-Versionen anzeigen«
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "${title:-$VERSION}" --notes-file notes.md $pre

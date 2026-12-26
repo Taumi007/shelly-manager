@@ -1,6 +1,8 @@
 # Änderungen
 
-## Unveröffentlicht
+## 0.4.0b1 – Beta: Thread, Zigbee, Eigenverbrauch
+
+Vorabversion zum Testen – in HACS sichtbar, wenn beim Shelly Manager »Beta-Versionen anzeigen« eingeschaltet ist.
 
 - Neu-Banner: Abschnitte einklappbar, lange Listen scrollen in sich – die Gerätetabelle bleibt erreichbar. In HA auf »Ignorieren« gesetzte Shellys erscheinen nicht mehr als »noch nicht eingerichtet«
 - **Thread und Matter (Assistent)**: für Shelly Gen4 mit Thread-Firmware (ab 2.3.0-beta2). Zeigt Thread-Netz, Rolle, IPv6-Adressen und Matter-Status; stellt per RPC auf Thread um (Thread-Netz aus HA, WLAN-Einstellungen werden gesichert), sucht das Gerät danach über den Border Router, trägt die IPv6-Adresse in der Shelly-Integration ein, liest den Matter-Code aus und koppelt das Gerät über den Matter-Server. Das passende Matter-Gerät in HA wird über die IPv6-Adresse erkannt. »Zurück auf WLAN« schaltet Thread wieder ab. Alles ohne Webinterface, das über Thread sehr langsam lädt
