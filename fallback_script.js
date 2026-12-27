@@ -75,7 +75,7 @@ function act(b, a) {
       else body = '{"bri_inc":-50,"transitiontime":10}';
       queue.push(["HTTP.Request", { method: "PUT", url: url, body: body, ssl_ca: "*", timeout: 4 }]);
     } else if (t.k === "y") {
-      var u = "http://" + t.ip + "/rpc/Switch.";
+      var u = "http://" + t.ip + "/rpc/" + (t.c || "Switch") + ".";
       if (a === "toggle") queue.push(["HTTP.GET", { url: u + "Toggle?id=" + t.ch, timeout: 3 }]);
       else if (a === "on") queue.push(["HTTP.GET", { url: u + "Set?id=" + t.ch + "&on=true", timeout: 3 }]);
       else if (a === "off") queue.push(["HTTP.GET", { url: u + "Set?id=" + t.ch + "&on=false", timeout: 3 }]);

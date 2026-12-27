@@ -29,8 +29,10 @@ export async function fallbackDialog(panel, mac) {
   const inputs = Object.keys(cfg).filter((k) => k.startsWith("input:")).map((k) => ({ idx: Number(k.split(":")[1]), name: cfg[k].name, type: cfg[k].type }))
     .sort((a, b) => a.idx - b.idx);
   const locals = (r?.channels ?? []).filter((c) => OUT.includes(c.component));
-  const shellyTargets = panel.rows.filter((x) => x.mac !== mac && x.in_ha).flatMap((x) => x.channels.filter((c) => c.component === "switch")
-    .map((c) => ({ mac: x.mac, channel: c.index, name: x.channels.filter((y) => y.component === "switch").length > 1 ? (c.names?.ha_full ?? `${x.name} ${c.key}`) : x.name })))
+  const isOut = (c) => c.component === "switch" || c.component === "light";
+  const shellyTargets = panel.rows.filter((x) => x.mac !== mac && x.in_ha).flatMap((x) => x.channels.filter(isOut)
+    .map((c) => ({ mac: x.mac, channel: c.index, component: c.component,
+      name: x.channels.filter(isOut).length > 1 ? (c.names?.ha_full ?? `${x.name} ${c.key}`) : x.name })))
     .sort((a, b) => a.name.localeCompare(b.name, "de"));
   const bindings = JSON.parse(JSON.stringify(st.bindings ?? []));
   const inputLabel = (i) => { const x = inputs.find((y) => y.idx === Number(i)); return `input:${i}${x?.name ? ` – ${x.name}` : ""}`; };

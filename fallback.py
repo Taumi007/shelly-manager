@@ -211,7 +211,10 @@ class Fallback:
                     if not dev or not dev.get("host"):
                         warnings.append(f"Ziel »{t.get('name') or t['mac']}« übersprungen (keine bekannte IP)")
                         continue
-                    targets.append({"k": "y", "ip": dev["host"], "ch": int(t.get("channel", 0))})
+                    y = {"k": "y", "ip": dev["host"], "ch": int(t.get("channel", 0))}
+                    if t.get("component") == "light":
+                        y["c"] = "Light"  # Dimmer: Light.Set/Toggle statt Switch.*
+                    targets.append(y)
                 elif t["kind"] == "local":
                     targets.append({"k": "l", "ch": int(t.get("channel", 0))})
             # Szenen: [Gruppe, Szene] in v1, Abruf über groups/<id>/action {"scene": …}
