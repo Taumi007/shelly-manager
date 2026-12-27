@@ -15,6 +15,8 @@ var HSOFF = {};       // Belegung → Zeitpunkt fürs Ausschalten (0 = keiner)
 var HSTK = 0;
 var HSUP = false;     // im letzten Takt war HA weg
 var HSE = null;       // Diagnose (Script.Eval »HSE«): letzter Fehler
+var HSHO = 0;         // HA zurück: bis hierhin auf die Übernahme durch den Manager warten (0 = keine offen)
+var HOLD = 180;       // s – länger als zwei Herzschläge des Managers
 Timer.clear(RT);
 
 function hsBtn(s, b, ev) {
@@ -73,10 +75,15 @@ function hsTick() {
   }
   if (!haDown()) {
     if (HSUP) {
-      // HA ist zurück: Ausgangswerte vergessen; vom Melder eingeschaltetes Licht läuft normal aus
+      // HA ist zurück: Ausgangswerte vergessen und auf die Übernahme durch den Manager warten (hsTake)
       HSUP = false;
       HSL = {};
       HSP = {};
+      HSHO = t + HOLD;
+    }
+    if (HSHO && t >= HSHO) {
+      // Keine Übernahme: vom Melder eingeschaltetes Licht läuft selbst aus, damit nichts ewig brennt
+      HSHO = 0;
       for (var j in HSON) if (HSON[j] && !HSOFF[j]) HSOFF[j] = t + 60;
     }
     return;
@@ -97,4 +104,20 @@ function hsTick() {
   HSB = true;
   Shelly.call("HTTP.GET", { url: CFG.hue + "sensors/" + s.id, ssl_ca: "*", timeout: 4 }, function (r) { hsResult(s, r); });
 }
+// Übergabe an HA (der Manager ruft das per Script.Eval nach jedem Herzschlag): vom Melder
+// eingeschaltete Belegungen samt Restzeit abgeben – danach schaltet das Script sie nicht mehr aus.
+// Ergebnis »[[Belegung, Restzeit s], …]«, -1 = noch keine Aus-Zeit; leer, solange HA als weg gilt.
+function hsTake() {
+  if (haDown() || !HSHO) return "";
+  var t = now();
+  var o = "";
+  for (var k in HSON) {
+    if (HSON[k]) o += (o ? "," : "") + "[" + k + "," + (HSOFF[k] ? Math.max(0, Math.round(HSOFF[k] - t)) : -1) + "]";
+  }
+  HSON = {};
+  HSOFF = {};
+  HSHO = 0;
+  return "[" + o + "]";
+}
+
 Timer.set(500, true, hsTick);

@@ -8,6 +8,9 @@ Ablauf:
   übernimmt das Script. Der Shelly fragt selbst nie nach – keine zusätzliche Last im Netz.
 - Hue-Dimmschalter und -Bewegungsmelder (fallback_sensors.js): nur solange HA weg ist, fragt der Shelly
   die belegten Sensoren reihum bei der Bridge ab.
+- Übergabe: Hat ein Melder während des Ausfalls Licht eingeschaltet, holt der Manager nach dem nächsten
+  Herzschlag dessen Aus-Timer ab (hsTake). Meldet der Melder in HA noch Bewegung, übernehmen die normalen
+  Automationen; sonst schaltet der Manager nach der Restzeit aus, außer vorher kommt wieder Bewegung.
 - Ändert sich die IP eines Ziel-Shellys, wird das Script mit der neuen Adresse neu hochgeladen.
 """
 
@@ -25,7 +28,9 @@ from typing import TYPE_CHECKING, Any
 import aiohttp
 
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.core import Event, callback
+from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event, async_track_time_interval
 
 from . import client
 
@@ -61,10 +66,12 @@ class Fallback:
         self._tick = 0
         self._sem = asyncio.Semaphore(4)
         self._locks: dict[str, asyncio.Lock] = {}
+        self._handover: dict[tuple[str, int], list] = {}   # (mac, Belegung) → Abmelder der Übernahme
 
     def async_start(self) -> None:
         self.m._unsubs.append(async_track_time_interval(self.hass, self._heartbeat, timedelta(seconds=HEARTBEAT),
                                                         name="shelly_manager fallback heartbeat"))
+        self.m._unsubs.append(self._drop_all_handovers)
 
     # ── Hue ───────────────────────────────────────────────────────────────────
     def hue_bridge(self) -> dict | None:
@@ -391,6 +398,8 @@ class Fallback:
                 try:
                     await self._rpc(mac, "KVS.Set", {"key": "shm_hb", "value": stamp})
                     self.cfg[mac]["last_beat"] = time.time()
+                    if any(b.get("type") == "hue_motion" for b in self.cfg[mac].get("bindings", [])):
+                        await self._take(mac)
                 except (client.ShellyError, FallbackError) as err:
                     _LOGGER.debug("Herzschlag an %s fehlgeschlagen: %s", mac, err)
                 if self._tick % SYNC_EVERY == 0:
@@ -400,6 +409,83 @@ class Fallback:
         for mac, res in zip(active, results):
             if isinstance(res, BaseException) and not isinstance(res, asyncio.CancelledError):
                 _LOGGER.warning("Fallback-Herzschlag für %s: unerwarteter Fehler", mac, exc_info=res)
+
+    # ── Übergabe der Melder-Timer an HA ───────────────────────────────────────
+    async def _take(self, mac: str) -> None:
+        """Vom Melder während des Ausfalls eingeschaltete Belegungen beim Script abholen (nach dem Herzschlag)."""
+        sid = self.cfg[mac].get("script_id")
+        try:
+            res = await self._rpc(mac, "Script.Eval", {"id": sid, "code": "hsTake()"})
+        except client.ShellyError as err:
+            _LOGGER.debug("Fallback %s: Übergabe nicht abgefragt (%s)", mac, err)   # z. B. altes Script
+            return
+        raw = (res or {}).get("result")
+        if not raw or not isinstance(raw, str):
+            return
+        try:
+            items = json.loads(raw)
+        except ValueError:
+            return
+        for n, rem in items:
+            self._adopt(mac, int(n), int(rem))
+
+    def _motion_entity(self, hue_device_id: str | None) -> str | None:
+        """Bewegungs-Entität der Hue-Integration zum Hue-Gerät (Kennung aus der Bridge, CLIP v2)."""
+        if not hue_device_id:
+            return None
+        dev = dr.async_get(self.hass).async_get_device(identifiers={("hue", hue_device_id)})
+        if dev is None:
+            return None
+        for ent in er.async_entries_for_device(er.async_get(self.hass), dev.id):
+            if ent.domain == "binary_sensor" and not ent.disabled_by \
+                    and (ent.device_class or ent.original_device_class) == "motion":
+                return ent.entity_id
+        return None
+
+    def _drop_handover(self, key: tuple[str, int]) -> None:
+        for unsub in self._handover.pop(key, []):
+            unsub()
+
+    def _drop_all_handovers(self) -> None:
+        for key in list(self._handover):
+            self._drop_handover(key)
+
+    def _adopt(self, mac: str, n: int, rem: int) -> None:
+        """Melder-Timer übernehmen: Bewegung in HA → Automationen sind zuständig; sonst nach rem s aus,
+        außer vorher kommt wieder Bewegung."""
+        key = (mac, n)
+        self._drop_handover(key)
+        bindings = (self.cfg.get(mac) or {}).get("bindings", [])
+        if n >= len(bindings):
+            return
+        b = bindings[n]
+        name = b.get("name") or f"Belegung {n + 1}"
+        entity = self._motion_entity((b.get("sensor") or {}).get("id"))
+        state = self.hass.states.get(entity) if entity else None
+        if state is not None and state.state == "on":
+            _LOGGER.info("Fallback %s/%s: Melder meldet Bewegung – HA übernimmt", mac, name)
+            return
+        delay = rem if rem >= 0 else int(b.get("off_after") or OFF_AFTER)
+        _LOGGER.info("Fallback %s/%s: HA übernimmt den Aus-Timer (%s s)", mac, name, delay)
+
+        async def _off(_now=None) -> None:
+            self._drop_handover(key)   # auch den Bewegungs-Listener abmelden
+            try:
+                await self.test_action(mac, n, "off")
+            except (client.ShellyError, FallbackError) as err:
+                _LOGGER.warning("Fallback %s/%s: Ausschalten nach Übernahme fehlgeschlagen: %s", mac, name, err)
+
+        unsubs = [async_call_later(self.hass, max(delay, 1), _off)]
+        if entity:
+            @callback
+            def _moved(event: Event) -> None:
+                new = event.data.get("new_state")
+                if new is not None and new.state == "on":
+                    _LOGGER.info("Fallback %s/%s: wieder Bewegung – Timer verworfen, Automationen übernehmen", mac, name)
+                    self._drop_handover(key)
+
+            unsubs.append(async_track_state_change_event(self.hass, [entity], _moved))
+        self._handover[key] = unsubs
 
     async def _sync(self, mac: str) -> None:
         """Weicht das erzeugte Script vom hochgeladenen ab (neue Ziel-IP, Hue-Adresse, Vorlage), neu hochladen."""
