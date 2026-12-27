@@ -433,7 +433,11 @@ class Fallback:
         """Bewegungs-Entität der Hue-Integration zum Hue-Gerät (Kennung aus der Bridge, CLIP v2)."""
         if not hue_device_id:
             return None
-        dev = dr.async_get(self.hass).async_get_device(identifiers={("hue", hue_device_id)})
+        devreg = dr.async_get(self.hass)
+        # über die Hue-Einträge suchen – async_get_device(identifiers=…) ist veraltet
+        dev = next((d for e in self.hass.config_entries.async_entries("hue")
+                    for d in dr.async_entries_for_config_entry(devreg, e.entry_id)
+                    if ("hue", hue_device_id) in d.identifiers), None)
         if dev is None:
             return None
         for ent in er.async_entries_for_device(er.async_get(self.hass), dev.id):
