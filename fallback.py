@@ -219,7 +219,10 @@ class Fallback:
                         warnings.append(f"Ziel »{t.get('name') or t['mac']}« übersprungen (keine bekannte IP)")
                         continue
                     y = {"k": "y", "ip": dev["host"], "ch": int(t.get("channel", 0))}
-                    if t.get("component") == "light":
+                    if dev.get("gen") == 1:
+                        # Gen1 kennt kein RPC: /light/0?turn=… bzw. /relay/0?turn=…
+                        y["g1"] = "light" if t.get("component") == "light" else "relay"
+                    elif t.get("component") == "light":
                         y["c"] = "Light"  # Dimmer: Light.Set/Toggle statt Switch.*
                     targets.append(y)
                 elif t["kind"] == "local":

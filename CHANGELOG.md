@@ -2,7 +2,7 @@
 
 ## Unveröffentlicht
 
-- Fallback: Shelly-Dimmer (Light) als Ziel – Ein/Aus/Umschalten über Light.Set/Toggle
+- Fallback: Shelly-Dimmer (Light) als Ziel – Ein/Aus/Umschalten über Light.Set/Toggle; Gen1-Shellys als Ziel über ihre HTTP-Schnittstelle (`/relay/0`, `/light/0`)
 - Fallback: Übergabe der Bewegungsmelder an HA – hat ein Hue-Melder während des Ausfalls Licht eingeschaltet, übernimmt der Manager nach der Rückkehr von HA den Aus-Timer: meldet der Melder noch Bewegung, sind die normalen Automationen zuständig; sonst schaltet er nach der Restzeit aus, außer vorher kommt wieder Bewegung. Ohne Übernahme (3 min) läuft das Licht wie bisher am Shelly aus
 
 ## 0.4.0b1 – Beta: Thread, Zigbee, Eigenverbrauch
