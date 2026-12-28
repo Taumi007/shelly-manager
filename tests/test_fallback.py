@@ -30,8 +30,10 @@ class _State(enum.Enum):
 
 _stub("homeassistant")
 _stub("homeassistant.config_entries", ConfigEntryState=_State)
-_stub("homeassistant.helpers")
-_stub("homeassistant.helpers.event", async_track_time_interval=lambda *a, **k: None)
+_stub("homeassistant.core", Event=object, callback=lambda f: f)
+_stub("homeassistant.helpers", device_registry=None, entity_registry=None)
+_stub("homeassistant.helpers.event", async_track_time_interval=lambda *a, **k: None,
+      async_call_later=lambda *a, **k: None, async_track_state_change_event=lambda *a, **k: None)
 _stub("aiohttp", ClientSession=None, ClientError=Exception, ClientTimeout=lambda **k: None)
 _pkg = _stub("sm_pkg")
 _pkg.__path__ = [str(ROOT)]

@@ -35,7 +35,7 @@ const Timer = {
   set: (ms, rep, f) => { const t = { id: ++tid, at: uptime + ms, ms, rep, f }; timers.push(t); return t.id; },
   clear: (id) => { timers = timers.filter((t) => t.id !== id); },
 };
-new Function("Shelly", "Timer", code + "\n;globalThis.__dbg={get HSON(){return HSON}, get HSOFF(){return HSOFF}};")(Shelly, Timer);
+new Function("Shelly", "Timer", code + "\n;globalThis.__dbg={get HSON(){return HSON}, get HSOFF(){return HSOFF}, take: function(){return hsTake()}};")(Shelly, Timer);
 if (timers.length > 5) throw new Error("zu viele Timer: " + timers.length);
 
 function run(ms) {
@@ -88,5 +88,23 @@ wsConnected = true; run(5000);
 sensors["10"] = { lastupdated: "t9", buttonevent: 1002 }; run(3000);
 expect("HA zurück: Taste wird ignoriert", !calls.some((c) => c[0] === "Switch.Set"));
 run(65000);
-expect("HA zurück: vom Melder eingeschaltetes Licht geht nach 60 s aus", calls.some((c) => c[1].includes("on=false")));
+expect("HA zurück: wartet auf die Übernahme, schaltet noch nicht aus", !calls.some((c) => c[1].includes("on=false")));
+run(180000);
+expect("ohne Übernahme: Licht geht nach Wartezeit + 60 s aus", calls.some((c) => c[1].includes("on=false")));
+expect("ohne Übernahme: hsTake danach leer", globalThis.__dbg.take() === "");
+
+// Zweiter Ausfall: diesmal übernimmt der Manager
+calls.length = 0;
+sensors["20"] = { presence: false };
+wsConnected = false; run(20000);
+sensors["20"] = { presence: true }; run(3000);
+expect("2. Ausfall: Bewegung → ein", calls.some((c) => c[1].includes("on=true")));
+expect("hsTake bei HA weg: leer", globalThis.__dbg.take() === "");
+wsConnected = true; run(2000);
+calls.length = 0;
+const took = globalThis.__dbg.take();
+expect("hsTake nach Rückkehr: Belegung 1 ohne Aus-Zeit", took === "[[1,-1]]");
+expect("hsTake zweimal: leer", globalThis.__dbg.take() === "");
+run(300000);
+expect("nach Übernahme: Script schaltet nicht mehr aus", calls.length === 0);
 process.exit(fails ? 1 : 0);
