@@ -551,7 +551,10 @@ class ThreadAssist:
 
     def _z2m_has(self, mac: str) -> bool:
         ident = ("mqtt", f"zigbee2mqtt_{self._ieee(mac)}")
-        return dr.async_get(self.hass).async_get_device(identifiers={ident}) is not None
+        # über die MQTT-Einträge suchen – async_get_device(identifiers=…) ist veraltet
+        devreg = dr.async_get(self.hass)
+        return any(ident in d.identifiers for e in self.hass.config_entries.async_entries("mqtt")
+                   for d in dr.async_entries_for_config_entry(devreg, e.entry_id))
 
     async def _z2m_request(self, topic: str, payload: dict, timeout: float = 15) -> dict:
         """bridge/request/<topic> senden und auf bridge/response/<topic> warten."""

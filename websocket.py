@@ -788,6 +788,7 @@ async def ws_selfuse_set(hass: HomeAssistant, connection, msg) -> None:
     hass.async_create_task(hass.config_entries.async_reload(m.entry.entry_id))
 
 
+@websocket_api.require_admin
 @websocket_api.websocket_command({vol.Required("type"): "shelly_manager/thread/state", vol.Required("mac"): str})
 @websocket_api.async_response
 async def ws_thread_state(hass: HomeAssistant, connection, msg) -> None:
@@ -831,6 +832,7 @@ def ws_thread_start(hass: HomeAssistant, connection, msg) -> None:
     connection.send_result(msg["id"], {"steps": [{"id": s, "label": STEP_LABELS[msg["action"]][s]} for s in order]})
 
 
+@websocket_api.require_admin
 @websocket_api.websocket_command({vol.Required("type"): "shelly_manager/thread/hue_shellys"})
 @websocket_api.async_response
 async def ws_thread_hue_shellys(hass: HomeAssistant, connection, msg) -> None:

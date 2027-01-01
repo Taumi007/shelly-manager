@@ -183,3 +183,49 @@ if __name__ == "__main__":
         if name.startswith("test_") and callable(fn):
             fn()
             print("ok", name)
+
+
+def _handover_env(f, motion_state):
+    """Timer und Zustands-Listener von HA nachbauen; gibt (timers, listeners, offs) zurück."""
+    timers, listeners, offs = [], [], []
+    fb.async_call_later = lambda hass, delay, cb: (timers.append([delay, cb]), lambda: timers.clear())[1]
+    fb.async_track_state_change_event = lambda hass, ents, cb: (listeners.append(cb), lambda: listeners.clear())[1]
+    f._motion_entity = lambda hue_id: "binary_sensor.melder"
+    f.hass.states = types.SimpleNamespace(get=lambda e: types.SimpleNamespace(state=motion_state))
+
+    async def test_action(mac, n, action):
+        offs.append((mac, n, action))
+    f.test_action = test_action
+    f.cfg["M"] = {"enabled": True, "bindings": [{**MOTION, "sensor": {**MOTION["sensor"], "id": "hue-dev"}}]}
+    return timers, listeners, offs
+
+
+def test_handover_motion_on_leaves_it_to_ha():
+    f = make()
+    timers, listeners, offs = _handover_env(f, "on")
+    f._adopt("M", 0, 40)
+    assert not timers and not listeners and not f._handover
+
+
+def test_handover_switches_off_after_rest_time():
+    f = make()
+    timers, listeners, offs = _handover_env(f, "off")
+    f._adopt("M", 0, 40)
+    assert timers[0][0] == 40 and listeners
+    asyncio.run(timers[0][1]())
+    assert offs == [("M", 0, "off")] and not f._handover and not listeners
+
+
+def test_handover_without_rest_uses_off_after():
+    f = make()
+    timers, _, _ = _handover_env(f, "off")
+    f._adopt("M", 0, -1)
+    assert timers[0][0] == 90
+
+
+def test_handover_new_motion_cancels_timer():
+    f = make()
+    timers, listeners, offs = _handover_env(f, "off")
+    f._adopt("M", 0, 40)
+    listeners[0](types.SimpleNamespace(data={"new_state": types.SimpleNamespace(state="on")}))
+    assert not timers and not listeners and not f._handover and not offs

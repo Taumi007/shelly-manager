@@ -1,5 +1,12 @@
 # Änderungen
 
+## Unveröffentlicht
+
+- Sicherheit: die WebSocket-Befehle `thread/state` und `thread/hue_shellys` verlangen jetzt wie alle anderen Admin-Rechte
+- Fallback: Gen1-Shellys erscheinen im Belegungs-Dialog als Ziel (ihre Kanäle werden jetzt erkannt)
+- Thread-Assistent: Zigbee2MQTT-Gerät ohne das veraltete `async_get_device(identifiers=…)` suchen
+- Tests: laufen mit `python -m pytest tests` in einem Rutsch und bei jedem Push auf GitHub; neu: Admin-Prüfung aller Befehle, Melder-Übergabe (auch erneute Bewegung), Gen1-Kennungen, Zigbee2MQTT-Suche
+
 ## 0.4.0b2 – Beta: Fallback für Dimmer, Gen1 und Melder-Übergabe
 
 - Fallback: Shelly-Dimmer (Light) als Ziel – Ein/Aus/Umschalten über Light.Set/Toggle; Gen1-Shellys als Ziel über ihre HTTP-Schnittstelle (`/relay/0`, `/light/0`)

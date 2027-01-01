@@ -41,6 +41,8 @@ _LOGGER = logging.getLogger(__name__)
 SUB_RE = re.compile(r"-(em:\d+-[abc]|[a-z0-9_]+:\d+)(?:-[a-z0-9_]+)?$")
 # Entity: unique_id »<MAC>-switch:0« oder »<MAC>-switch:0-power«
 ENT_RE = re.compile(r"-([a-z0-9_]+:\d+)(?:-(.+))?$")
+# Gen1 (kein RPC): »<MAC>-relay_0« / »<MAC>-light_0«, Sensoren mit Anhang (»-relay_0-power«)
+GEN1_RE = re.compile(r"-(relay|light)_(\d+)(?:-(.+))?$")
 OUTPUT_DOMAINS = ("switch", "light", "cover", "valve", "fan")
 POWER_ATTRS = ("power", "act_power", "apower", "total_act_power")
 MDNS_TYPE = "_shelly._tcp.local."
@@ -315,10 +317,13 @@ class Manager:
             if ent.disabled_by:
                 continue
             entity_ids.append(ent.entity_id)
-            m = ENT_RE.search(ent.unique_id or "")
-            if not m:
+            if m := ENT_RE.search(ent.unique_id or ""):
+                key, attr = m.group(1), m.group(2) or ""
+            elif m := GEN1_RE.search(ent.unique_id or ""):
+                # Gen1-Kanäle unter Gen2-Namen, damit sie z. B. als Fallback-Ziel wählbar sind
+                key, attr = f"{'switch' if m.group(1) == 'relay' else 'light'}:{m.group(2)}", m.group(3) or ""
+            else:
                 continue
-            key, attr = m.group(1), m.group(2) or ""
             # Phasenwerte (»em:0-a_act_power«) gehören zur Phase »em:0-a«, nicht zur Summe
             pm = re.match(r"^([abc])_", attr) if key.startswith(("em:", "emdata:")) else None
             if pm:
