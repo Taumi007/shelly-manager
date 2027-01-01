@@ -28,8 +28,10 @@ export async function threadDialog(panel, mac) {
 
   const draw = () => {
     const t = st.thread ?? {};
-    const hostInput = h("input", { type: "text", placeholder: "IPv6-Adresse, z. B. fd…", value: st.ip6?.[0] ?? "", style: "width:100%" });
-    const act = Object.fromEntries(st.steps.filter((s) => s.action && ["todo", "warning"].includes(s.state)).map((s) => [s.action, s]));
+    const ip6 = st.found_host ?? st.ip6?.find((a) => a.includes(":")) ?? "";
+    const hostInput = h("input", { type: "text", placeholder: "IPv6-Adresse, z. B. fd…", value: ip6, style: "width:100%" });
+    // Auch ein blockierter Schritt kann eine Aktion anbieten (nicht erreichbar → IPv6 von Hand eintragen)
+    const act = Object.fromEntries(st.steps.filter((s) => s.action && ["todo", "warning", "blocked"].includes(s.state)).map((s) => [s.action, s]));
     dlg.setBody(h("div", { class: "form" },
       h("p", {}, h("b", {}, st.name), h("span", { class: "muted small" },
         ` · ${st.transport === "thread" ? "Thread" : "WLAN"} · ${st.host ?? "keine Adresse"} · ${st.mac}`)),
@@ -138,6 +140,9 @@ export async function threadDialog(panel, mac) {
       if (done >= steps.length) {
         off();
         dlg.appendBody(bad ? doneBar(bad, steps.length, "") : h("div", { class: "donebar ok" }, icon(MDI.ok, 18), "Fertig."));
+        // Die Thread-Firmware allein stellt noch nicht um – das Gerät bleibt im WLAN, bis »Auf Thread umstellen« läuft
+        if (!bad && action === "firmware") dlg.appendBody(h("p", { class: "small sev-warning" },
+          "Das Gerät hat jetzt die Thread-Firmware, ist aber noch im WLAN. Nächster Schritt: »Zustand prüfen« und dann »Auf Thread umstellen«."));
         dlg.setActions([{ label: "Schließen" }, { label: "Zustand prüfen", primary: true, onclick: () => { dlg.setBody(h("p", { class: "muted" }, "Prüfe …")); load(); return false; } }]);
       }
     });

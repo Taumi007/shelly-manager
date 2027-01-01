@@ -62,3 +62,35 @@ def test_z2m_has():
     a = _assist()
     assert a._z2m_has("AABBCCDDEEFF") is True
     assert a._z2m_has("112233445566") is False
+
+
+def test_find_ip6_via_matter():
+    """Nicht erreichbares Gerät: Adressen der Shelly-Knoten im Matter-Server durchprobieren, MAC muss passen."""
+    import asyncio
+    nodes = {"d1": 1, "d2": 2}
+    addrs = {1: ["fe80::1", "fd00::a"], 2: ["fd00::b", "192.168.1.9"]}
+    _stub("homeassistant.components")
+    _stub("homeassistant.components.matter")
+    _stub("homeassistant.components.matter.helpers",
+          get_node_from_device_entry=lambda hass, dev: types.SimpleNamespace(node_id=nodes[dev.id]))
+    devs = {i: types.SimpleNamespace(id=i, identifiers={("matter", i)}, manufacturer="Shelly") for i in nodes}
+    devs["x"] = types.SimpleNamespace(id="x", identifiers={("hue", "x")}, manufacturer="Signify")
+
+    async def get_ips(node_id):
+        return addrs[node_id]
+    probed = []
+
+    async def probe(session, ip):
+        probed.append(ip)
+        return {"mac": "AABBCCDDEEFF"} if ip == "fd00::b" else {"mac": "000000000000"}
+    th.client.probe = probe
+    th.dr.async_get = lambda hass: types.SimpleNamespace(devices=devs)
+    a = _assist()
+    a.m = types.SimpleNamespace(data={"discovered": {}}, session=None)
+    a._matter = lambda: types.SimpleNamespace(matter_client=types.SimpleNamespace(get_node_ip_addresses=get_ips))
+    try:
+        assert asyncio.run(a._find_ip6("AABBCCDDEEFF")) == "fd00::b"
+        assert "fe80::1" not in probed and "192.168.1.9" not in probed
+        assert asyncio.run(a._find_ip6("112233445566")) is None
+    finally:
+        th.dr.async_get = lambda hass: DevReg()

@@ -145,7 +145,12 @@ def assess(s: dict[str, Any]) -> dict[str, Any]:
         return {"steps": steps, "on_thread": False, "ready": False}
     step("model", "done", f"Modell mit Thread-Firmware ({THREAD_MODELS.get(s.get('model_id'), s.get('model_id'))})")
     if not s.get("reachable"):
-        step("reach", "blocked", "Gerät nicht erreichbar")
+        if s.get("found_host"):
+            step("reach", "todo", f"Unter der bisherigen Adresse nicht erreichbar, aber im Thread-Netz gefunden: "
+                 f"{s['found_host']} – Adresse übernehmen", "set_host")
+        else:
+            step("reach", "blocked", "Gerät nicht erreichbar – ist es auf Thread umgestellt, die IPv6-Adresse "
+                 "(Border Router, Matter oder Shelly Cloud) unten eintragen", "set_host")
         return {"steps": steps, "on_thread": on_thread, "ready": False}
     if has_fw:
         step("firmware", "done", "Thread-Firmware installiert")

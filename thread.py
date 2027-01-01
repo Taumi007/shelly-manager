@@ -145,7 +145,7 @@ class ThreadAssist:
             return None
         from homeassistant.components.matter.helpers import get_node_from_device_entry
         dev_reg = dr.async_get(self.hass)
-        for dev in list(dev_reg.devices):
+        for dev in list(dev_reg.devices.values()):
             if not any(i[0] == "matter" for i in dev.identifiers) or (dev.manufacturer or "").lower() != "shelly":
                 continue
             try:
@@ -161,6 +161,37 @@ class ThreadAssist:
                 continue
             if any(same_ip(a, b) for a in addrs for b in ips):
                 return {"device_id": dev.id, "name": dev.name_by_user or dev.name, "node_id": node.node_id}
+        return None
+
+    async def _find_ip6(self, mac: str) -> str | None:
+        """IPv6-Adresse eines Shellys im Thread-Netz suchen, ohne dass die Shelly-Integration sie kennt:
+        mDNS-Fund des Managers und die Adressen der Shelly-Knoten im Matter-Server (Gerät antwortet mit seiner MAC)."""
+        cands: list[str] = []
+        disc = (self.m.data.get("discovered") or {}).get(mac) or {}
+        if disc.get("host") and ":" in disc["host"]:
+            cands.append(disc["host"])
+        adapter = self._matter()
+        if adapter is not None:
+            from homeassistant.components.matter.helpers import get_node_from_device_entry
+            for dev in list(dr.async_get(self.hass).devices.values()):
+                if not any(i[0] == "matter" for i in dev.identifiers) or (dev.manufacturer or "").lower() != "shelly":
+                    continue
+                try:
+                    node = get_node_from_device_entry(self.hass, dev)
+                    if node is None:
+                        continue
+                    addrs = await asyncio.wait_for(adapter.matter_client.get_node_ip_addresses(node.node_id), 20)
+                except Exception:  # noqa: BLE001 – Knoten offline
+                    continue
+                cands.extend(a for a in addrs if ":" in a and not a.lower().startswith("fe80"))
+        seen: set[str] = set()
+        for ip in cands:
+            if ip in seen:
+                continue
+            seen.add(ip)
+            data = await client.probe(self.m.session, ip)
+            if data and (data.get("mac") or "").upper() == mac:
+                return ip
         return None
 
     # ── Zustand ───────────────────────────────────────────────────────────────
@@ -193,6 +224,8 @@ class ThreadAssist:
                 if zc is not None:
                     s["zigbee_status"] = {"enable": zc.get("enable"), **(await self._try(mac, "Zigbee.GetStatus") or {})}
         s["reachable"] = reachable
+        # Nicht erreichbar (z. B. im Webinterface auf Thread umgestellt): im Thread-Netz nach dem Gerät suchen
+        s["found_host"] = await self._find_ip6(mac) if not reachable else None
         ds = parse_dataset(await self._dataset())
         s["ha_dataset"] = ds
         s["matter_loaded"] = self._matter() is not None
@@ -219,6 +252,7 @@ class ThreadAssist:
             "z2m_device": self._z2m_has(mac),
             # Gerät hat schon die Zigbee-Firmware (Zigbee-Komponente vorhanden)
             "zigbee": s.get("zigbee_status"),
+            "found_host": s.get("found_host"),
             **result,
         }
 

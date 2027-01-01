@@ -117,3 +117,17 @@ if __name__ == "__main__":
         if name.startswith("test_") and callable(fn):
             fn()
             print("ok", name)
+
+
+def test_assess_unreachable_found_on_thread() -> None:
+    """Im Webinterface auf Thread umgestellt: alte IPv4 tot, aber per IPv6 gefunden → Adresse übernehmen anbieten."""
+    r = tn.assess({"model_id": "S4SW-001P8EU", "reachable": False, "found_host": "fd12::1",
+                   "ha_dataset": tn.parse_dataset(DATASET)})
+    reach = next(x for x in r["steps"] if x["id"] == "reach")
+    assert reach["state"] == "todo" and reach["action"] == "set_host" and "fd12::1" in reach["text"]
+
+
+def test_assess_unreachable_offers_manual_ip6() -> None:
+    r = tn.assess({"model_id": "S4SW-001P8EU", "reachable": False, "ha_dataset": tn.parse_dataset(DATASET)})
+    reach = next(x for x in r["steps"] if x["id"] == "reach")
+    assert reach["state"] == "blocked" and reach["action"] == "set_host"

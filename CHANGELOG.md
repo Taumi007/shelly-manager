@@ -2,6 +2,9 @@
 
 ## Unveröffentlicht
 
+- Thread-Assistent: ist das Gerät unter der bisherigen Adresse nicht erreichbar (z. B. im Webinterface auf Thread umgestellt), sucht er es im Thread-Netz – über den mDNS-Fund und die Adressen der Shelly-Knoten im Matter-Server – und bietet an, die IPv6-Adresse zu übernehmen. Wird nichts gefunden, lässt sich die Adresse von Hand eintragen, statt dass der Assistent nur »nicht erreichbar« meldet
+- Thread-Assistent: nach der Thread-Firmware weist er darauf hin, dass das Gerät noch im WLAN ist und »Auf Thread umstellen« der nächste Schritt ist
+- Thread-Assistent: Suche nach dem Matter-Gerät liest die Geräte aus der Registry richtig aus
 - Sicherheit: die WebSocket-Befehle `thread/state` und `thread/hue_shellys` verlangen jetzt wie alle anderen Admin-Rechte
 - Fallback: Gen1-Shellys erscheinen im Belegungs-Dialog als Ziel (ihre Kanäle werden jetzt erkannt)
 - Thread-Assistent: Zigbee2MQTT-Gerät ohne das veraltete `async_get_device(identifiers=…)` suchen
