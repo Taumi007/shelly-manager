@@ -94,3 +94,28 @@ def test_find_ip6_via_matter():
         assert asyncio.run(a._find_ip6("112233445566")) is None
     finally:
         th.dr.async_get = lambda hass: DevReg()
+
+
+def test_set_host_adds_missing_entry():
+    """Gerät nicht (mehr) in der Shelly-Integration: »IPv6 übernehmen« legt es über den Einrichtungsablauf an."""
+    import asyncio
+    calls = []
+
+    class Flow:
+        async def async_init(self, domain, context, data=None):
+            calls.append(("init", domain, context["source"]))
+            return {"type": "form", "flow_id": "f1"}
+
+        async def async_configure(self, flow_id, data):
+            calls.append(("configure", data))
+            return {"type": "create_entry"}
+
+    async def probe(session, ip):
+        return {"mac": "AABBCCDDEEFF"}
+    th.client.probe = probe
+    a = _assist()
+    a.m = types.SimpleNamespace(session=None)
+    a._entry = lambda mac: None
+    a.hass.config_entries.flow = Flow()
+    assert asyncio.run(a._set_host_host("AABBCCDDEEFF", {"host": "[fd00::b]"})) == "fd00::b (neu angelegt)"
+    assert calls == [("init", "shelly", "user"), ("configure", {"host": "fd00::b", "port": 80})]

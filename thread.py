@@ -409,16 +409,25 @@ class ThreadAssist:
         if not host:
             raise client.ShellyError("keine Adresse angegeben")
         entry = self._entry(mac)
-        if entry is None:
-            raise client.ShellyError("Gerät ist nicht in der Shelly-Integration")
-        if same_ip(entry.data.get("host"), host):
+        if entry is not None and same_ip(entry.data.get("host"), host):
             return "schon eingetragen"
         data = await client.probe(self.m.session, host)
         if not data or (data.get("mac") or "").upper() != mac:
             raise client.ShellyError(f"unter {host} antwortet nicht dieses Gerät")
+        flow = self.hass.config_entries.flow
+        if entry is None:
+            # Nicht (mehr) in der Shelly-Integration, z. B. beim Einbinden über Matter entfernt: neu anlegen
+            result = await flow.async_init(SHELLY, context={"source": "user"}, data=None)
+            if result.get("type") == "form":
+                result = await flow.async_configure(result["flow_id"], {"host": host, "port": 80})
+            if result.get("type") == "form":
+                flow.async_abort(result["flow_id"])
+                raise client.ShellyError("Shelly-Integration lehnt die Adresse ab: " + ", ".join((result.get("errors") or {}).values()))
+            if result.get("type") != "create_entry":
+                raise client.ShellyError(f"Shelly-Integration: {result.get('reason') or result.get('type')}")
+            return f"{host} (neu angelegt)"
         # Offizieller Weg: der Ablauf »Neu konfigurieren« der Shelly-Integration (prüft das Gerät, lädt den Eintrag neu).
         # Der Einrichtungsablauf (source user) scheitert bei Geräten, deren Eintrag gerade nicht geladen ist.
-        flow = self.hass.config_entries.flow
         result = await flow.async_init(SHELLY, context={"source": "reconfigure", "entry_id": entry.entry_id})
         if result.get("type") == "form":
             result = await flow.async_configure(result["flow_id"], {"host": host, "port": entry.data.get("port") or 80})
