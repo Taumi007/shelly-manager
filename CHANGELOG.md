@@ -1,6 +1,6 @@
 # Änderungen
 
-## Unveröffentlicht
+## 0.4.0b3 – Beta: Thread-Assistent findet umgestellte Geräte, Prüfung und Tests
 
 - Thread-Assistent: ist das Gerät unter der bisherigen Adresse nicht erreichbar (z. B. im Webinterface auf Thread umgestellt), sucht er es im Thread-Netz – über den mDNS-Fund und die Adressen der Shelly-Knoten im Matter-Server – und bietet an, die IPv6-Adresse zu übernehmen. Wird nichts gefunden, lässt sich die Adresse von Hand eintragen, statt dass der Assistent nur »nicht erreichbar« meldet
 - Thread-Assistent: nach der Thread-Firmware weist er darauf hin, dass das Gerät noch im WLAN ist und »Auf Thread umstellen« der nächste Schritt ist
